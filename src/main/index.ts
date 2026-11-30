@@ -54,6 +54,29 @@ function themeState(): ThemeState {
   return { mode: settings?.theme ?? 'system', dark: nativeTheme.shouldUseDarkColors };
 }
 
+/**
+ * 切到系统级全屏：Windows 上任务栏一起让开，画面之外不再有任何外壳。
+ * 等 enter / leave 事件落地再回报，界面和 e2e 拿到的都是确定结果。
+ */
+function applyWindowFullScreen(on: boolean): Promise<boolean> {
+  const target = win;
+  if (!target || target.isDestroyed()) return Promise.resolve(false);
+  if (target.isFullScreen() === on) return Promise.resolve(on);
+  return new Promise((resolve) => {
+    const finish = (): void => {
+      clearTimeout(timer);
+      target.removeListener('enter-full-screen', finish);
+      target.removeListener('leave-full-screen', finish);
+      resolve(target.isFullScreen());
+    };
+    // 兜底：事件万一不来也不能一直挂着
+    const timer = setTimeout(finish, 1500);
+    target.once('enter-full-screen', finish);
+    target.once('leave-full-screen', finish);
+    target.setFullScreen(on);
+  });
+}
+
 /** 只有 NSIS 安装版带更新清单，便携版没有 */
 const updateYmlPath = (): string => path.join(process.resourcesPath, 'app-update.yml');
 
@@ -96,6 +119,9 @@ function createWindow(): void {
   win.on('hide', () => { void session?.flushBatteryNow(); });
   win.on('maximize', () => send('win-maximized', true));
   win.on('unmaximize', () => send('win-maximized', false));
+  // 系统级全屏状态回传：F11、Esc、菜单都能改它，界面要跟着收起或恢复外壳
+  win.on('enter-full-screen', () => send('fullscreen-changed', true));
+  win.on('leave-full-screen', () => send('fullscreen-changed', false));
   // 系统深浅色切换（或 themeSource 改动）时同步窗口底色并通知界面重绘
   nativeTheme.on('updated', () => {
     if (!win || win.isDestroyed()) return;
@@ -461,6 +487,11 @@ function registerIpc(): void {
   ipcOn('win-min', () => win?.minimize());
   ipcOn('win-max', () => { if (win?.isMaximized()) win.unmaximize(); else win?.maximize(); });
   ipcOn('win-close', () => win?.close());
+  // 不带参数时只回报当前状态，e2e 用它确认窗口真的进了系统全屏
+  ipcHandle('win-fullscreen', async (_event, on?: unknown): Promise<boolean> => {
+    if (typeof on !== 'boolean') return win?.isFullScreen() ?? false;
+    return applyWindowFullScreen(on);
+  });
 }
 
 /**
@@ -475,6 +506,7 @@ function registerMenu(): void {
       { label: '退出', accelerator: 'Ctrl+Q', click: () => app.quit() },
     ]},
     { label: '视图', submenu: [
+      { label: '全屏', accelerator: 'F11', click: () => { void applyWindowFullScreen(!(win?.isFullScreen() ?? false)); } },
       { label: '开发者工具', accelerator: 'F12', click: () => win?.webContents.toggleDevTools() },
     ]},
   ]));

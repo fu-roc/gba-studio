@@ -233,6 +233,9 @@ export interface ToolApi {
   winMin(): void;
   winMax(): void;
   winClose(): void;
+  /** 切到系统级全屏（任务栏一起让开）；不传参数只查询当前状态 */
+  winSetFullscreen(on?: boolean): Promise<boolean>;
+  onFullscreenChanged(cb: (on: boolean) => void): () => void;
 }
 
 declare global {

@@ -38,6 +38,20 @@ export function App() {
 
   const emu = useEmulator(settings, immersive);
 
+  // 进出全屏要同时做两件事：窗口进系统级全屏（任务栏一起让开）+ 界面收起外壳。
+  // 用 ref 读当前值，回调保持稳定，键盘那个 effect 才不会每次重订阅。
+  const immersiveRef = useRef(false);
+  immersiveRef.current = immersive;
+  const toggleImmersive = useCallback(() => {
+    const next = !immersiveRef.current;
+    setImmersive(next);
+    void api.winSetFullscreen(next);
+  }, []);
+  const exitImmersive = useCallback(() => {
+    setImmersive(false);
+    void api.winSetFullscreen(false);
+  }, []);
+
   const lang = (settings?.language ?? 'zh-CN') as Lang;
   const t = useCallback((key: StringKey) => translate(key, lang), [lang]);
   const toast = useCallback((key: StringKey, detail?: string) => {
@@ -115,6 +129,8 @@ export function App() {
       api.onMenuOpen(() => void browse()),
       api.onNotice((p) => latest.current.toast(p.key)),  // key 都在 translations 里有编译期断言
       api.onThemeChanged((state) => setThemeDark(state.dark)),
+      // 窗口全屏状态是权威值：F11、Esc、系统手势都能改它，界面外壳跟着收起或恢复
+      api.onFullscreenChanged((on) => setImmersive(on)),
     ];
     return () => offs.forEach((off) => off());
   }, [browse]);
@@ -137,7 +153,7 @@ export function App() {
     const onDown = (e: KeyboardEvent) => {
       if (isTextTarget(e.target)) return;
       // Esc 退出全屏：放在游戏按键之前，不参与键位映射
-      if (e.code === 'Escape') { setImmersive(false); return; }
+      if (e.code === 'Escape') { e.preventDefault(); if (!e.repeat) exitImmersive(); return; }
       if (e.code === 'Space') { e.preventDefault(); if (!e.repeat) void latest.current.emu.togglePlay(); return; }
       if (e.code === 'KeyN') { e.preventDefault(); if (!e.repeat) void step(); return; }
       if ((e.ctrlKey || e.metaKey) && e.code === 'KeyR') { e.preventDefault(); if (!e.repeat) void reset(); return; }
@@ -164,7 +180,7 @@ export function App() {
       window.removeEventListener('blur', releaseAll);
       releaseAll();
     };
-  }, [step, reset]);
+  }, [step, reset, exitImmersive]);
 
   const updateSettings = useCallback((patch: Partial<AppSettings>) => {
     setSettings((prev) => ({
@@ -196,7 +212,7 @@ export function App() {
     hold: (b: string) => holdButton(b, 'pad'),
     release: (b: string) => releaseButton(b, 'pad'),
     immersive,
-    toggleImmersive: () => setImmersive((v) => !v),
+    toggleImmersive,
   };
 
   // 状态栏：有游戏时跟着运行状态走，没游戏时显示最近一次的加载结果

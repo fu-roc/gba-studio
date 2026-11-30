@@ -22,6 +22,7 @@ const api: ToolApi = {
   onMenuOpen: on('menu-open'),
   onNotice: on('notice'),
   onWinMaximized: on('win-maximized'),
+  onFullscreenChanged: on('fullscreen-changed'),
   onUpdateState: on('update-state'),
   onThemeChanged: on('theme-changed'),
 
@@ -71,6 +72,7 @@ const api: ToolApi = {
   winMin: () => ipcRenderer.send('win-min'),
   winMax: () => ipcRenderer.send('win-max'),
   winClose: () => ipcRenderer.send('win-close'),
+  winSetFullscreen: (on?: boolean) => ipcRenderer.invoke('win-fullscreen', on),
 };
 
 contextBridge.exposeInMainWorld('api', api);

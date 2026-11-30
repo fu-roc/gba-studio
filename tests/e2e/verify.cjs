@@ -440,9 +440,14 @@ async function main() {
   const screenBox = await ev(`(() => { const r = document.querySelector('#screen').getBoundingClientRect(); return { w: r.width, h: r.height, iw: innerWidth, ih: innerHeight }; })()`);
   check('全屏把画面放大到铺满窗口', screenBox.h > screenBox.ih * 0.6 && screenBox.w <= screenBox.iw && screenBox.h <= screenBox.ih, JSON.stringify(screenBox));
   check('全屏留了退出按钮', await ev('!!document.querySelector("[data-testid=exit-fullscreen]")'));
+  // 窗口本身也要进系统级全屏，不能只靠 CSS 藏外壳（任务栏必须让开）
+  await waitFor('窗口进入系统全屏', 'window.api.winSetFullscreen()', 4000);
+  check('窗口进入系统级全屏', true);
   await tapKey('Escape');
   await waitFor('Esc 退出全屏', '!document.querySelector(".app-root.immersive")', 4000);
   check('Esc 退出全屏', true);
+  await waitFor('窗口退出系统全屏', 'window.api.winSetFullscreen().then((on) => !on)', 4000);
+  check('Esc 后窗口退出系统级全屏', true);
   const backBox = await ev(`(() => { const r = document.querySelector('#screen').getBoundingClientRect(); return Math.round(r.height); })()`);
   check('退出全屏后画面回到设置里的倍数', backBox === 320, String(backBox));
 
