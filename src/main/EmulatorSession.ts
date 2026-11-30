@@ -65,8 +65,12 @@ export class EmulatorSession {
   private token = 0;
   /** 正在等待 tick 返回的帧循环属于哪个会话，0 表示没有在途的 tick */
   private loopToken = 0;
-  /** 在途的 tick：暂停 / 单帧步进前先等它落地，否则它会多推一帧出来 */
-  private pendingTick: Promise<unknown> | null = null;
+  /**
+   * 在途 tick 的队列尾：暂停 / 单帧步进前先等它落地，否则它会多推一帧出来。
+   * 帧循环和单帧步进都串在这条链上，保证「同一时刻只有一个 tick 在模拟核心里跑」，
+   * 一次步进就只会推进一帧。
+   */
+  private tickChain: Promise<unknown> = Promise.resolve();
   /** 帧时钟：累加式排帧，避免 setTimeout 抖动累积成帧率漂移 */
   private clock = new FrameClock();
   /** 金手指写入是否还在进行：上一轮没写完就不再叠加新一轮 */
@@ -274,6 +278,17 @@ export class EmulatorSession {
     };
   }
 
+  /**
+   * 把一次 tick 排到串行链上并返回它的结果。
+   * 帧循环与单帧步进共用这条链：模拟核心同一时刻只会收到一个 tick，
+   * 暂停后按一次 N 键就严格只推进一帧，不会和残留的帧循环帧叠在一起。
+   */
+  private queueTick(run: () => Promise<VideoPacket>): Promise<VideoPacket> {
+    const next = this.tickChain.catch(() => { /* 前一次 tick 失败不影响这一次 */ }).then(run);
+    this.tickChain = next.catch(() => { /* 结果由调用方处理 */ });
+    return next;
+  }
+
   private toFramePacket(packet: VideoPacket): FramePacket {
     return {
       buffer: toUint8(packet.buffer),
@@ -291,11 +306,13 @@ export class EmulatorSession {
     if (this.loopToken === token) return;
     this.loopToken = token;
     try {
-      const pending = this.emu.controls.tick(this.speed);
-      this.pendingTick = pending;
-      let packet: VideoPacket;
-      try { packet = await pending; } finally { if (this.pendingTick === pending) this.pendingTick = null; }
+      // 上一帧的 tick 还没返回（暂停 / 步进正在插队）时先排队，不和它并行跑
+      await this.tickChain.catch(() => { /* 上一帧失败不影响这一帧 */ });
+      if (!this.running || token !== this.token) return;
+      const packet = await this.queueTick(() => this.emu!.controls.tick(this.speed));
       if (token !== this.token) return;
+      // 这一帧的 tick 已经跑完了，暂停也要把它连同帧数一起落地，
+      // 否则帧数会比模拟核心慢一拍，紧接着的单帧步进就会被算成两帧
       this.frameCounter += this.speed;
       this.send('frame', this.toFramePacket(packet));
     } catch (err) {
@@ -407,18 +424,36 @@ export class EmulatorSession {
 
   async togglePause(): Promise<boolean> {
     if (!this.emu) return false;
-    this.running = !this.running;
-    if (this.running) {
-      this.startFrameLoop(this.token);
-    } else {
-      if (this.loopTimer) { clearTimeout(this.loopTimer); this.loopTimer = null; }
-      // 等在途的那一帧落地再返回：否则界面已经显示「已暂停」，画面却还会再动一帧
-      const pending = this.pendingTick;
-      if (pending) await pending.catch(() => { /* 在途 tick 失败时暂停照常完成 */ });
-      // 暂停通常意味着用户要离开：立刻把电池存档落盘，而不是等下一个定时点
-      void this.flushBattery(this.emu, this.savPath, false);
-    }
-    return this.running;
+    if (!this.running) return this.resume();
+    await this.pause();
+    return false;
+  }
+
+  /** 继续：重新起帧循环 */
+  resume(): boolean {
+    if (!this.emu) return false;
+    this.running = true;
+    this.startFrameLoop(this.token);
+    return true;
+  }
+
+  /**
+   * 暂停。返回时在途的那一帧已经彻底落地（tick 返回、帧数与画面都已发出），
+   * 否则界面显示「已暂停」后画面还会再动一帧，紧随其后的单帧步进也会被算成两帧。
+   * 返回值是暂停那一刻的帧数：渲染层用它对齐界面上的帧数显示。
+   */
+  async pause(): Promise<number | null> {
+    const emu = this.emu;
+    if (!emu) return null;
+    if (!this.running && !this.loopToken) return this.frameCounter;
+    this.running = false;
+    if (this.loopTimer) { clearTimeout(this.loopTimer); this.loopTimer = null; }
+    // tick 返回之后 frameLoop 还要同步地推进帧数并发出画面，等一个宏任务让它跑完
+    await this.tickChain.catch(() => { /* 在途 tick 失败时暂停照常完成 */ });
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    // 暂停通常意味着用户要离开：立刻把电池存档落盘，而不是等下一个定时点
+    void this.flushBattery(emu, this.savPath, false);
+    return this.frameCounter;
   }
 
   /** 外部（失焦 / 隐藏 / 退出前）主动落盘电池存档 */
@@ -445,10 +480,10 @@ export class EmulatorSession {
     const myToken = this.token;
     if (!emu || this.running) return null;
     // 暂停瞬间可能还有一个 tick 在途，等它结束再步进，保证「按一次正好一帧」
-    if (this.pendingTick) await this.pendingTick.catch(() => { /* 在途 tick 失败不影响本次步进 */ });
-    if (myToken !== this.token) return null;
+    await this.tickChain.catch(() => { /* 在途 tick 失败不影响本次步进 */ });
+    if (myToken !== this.token || this.running) return null;
     try {
-      const packet = await emu.controls.tick(1);
+      const packet = await this.queueTick(() => emu.controls.tick(1));
       if (myToken !== this.token) return null;
       this.frameCounter++;
       this.send('frame', this.toFramePacket(packet));

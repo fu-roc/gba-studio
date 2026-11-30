@@ -175,6 +175,8 @@ export interface ToolApi {
   release(buttons: string[]): Promise<void>;
   press(button: string, frames?: number): Promise<void>;
   pause(): Promise<boolean>;
+  /** 暂停并返回暂停那一刻的帧数（在途帧已落地），渲染层据此对齐界面帧数 */
+  pauseFrame(): Promise<number | null>;
   setSpeed(v: number): Promise<number>;
   stepFrame(): Promise<number | null>;
   setAudio(enabled: boolean): Promise<boolean>;

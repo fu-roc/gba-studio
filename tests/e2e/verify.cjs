@@ -253,12 +253,14 @@ async function main() {
   check('画布按原始分辨率绘制，再用 CSS 放大', canvasInfo.w === 240 && canvasInfo.h === 160 && canvasInfo.cssW === 480 && canvasInfo.cssH === 320, JSON.stringify(canvasInfo));
   check('状态栏显示运行中', (await statusText()) === '运行中', await statusText());
   await wait(400);
+  // 扫描范围包含工作区（递归），所以库里可能还有别的 ROM；这里只校验目标 ROM 出现且只出现一次，
+  // 以及没有 0 KB 的坏条目（同一文件被重复列出时最容易出现这种条目）
   const romList = await ev(`({
     total: document.querySelectorAll('#romList .rom-card').length,
     zeroSize: [...document.querySelectorAll('.rom-card')].filter(c => c.textContent.includes('0 KB')).length,
-    found: [...document.querySelectorAll('#romList .rom-card')].some(c => c.dataset.path === ${JSON.stringify(ROM_PATH)}),
+    matches: [...document.querySelectorAll('#romList .rom-card')].filter(c => c.dataset.path === ${JSON.stringify(ROM_PATH)}).length,
   })`);
-  check('游戏库列出该 ROM，且没有 0 KB 的重复条目', romList.found && romList.total === 1 && romList.zeroSize === 0, JSON.stringify(romList));
+  check('游戏库列出该 ROM，且同一文件只出现一次', romList.matches === 1 && romList.zeroSize === 0, JSON.stringify(romList));
 
   // === 3. 键盘输入 ===
   await sendKey('keyDown', KEYS.ArrowDown);
@@ -286,6 +288,7 @@ async function main() {
   const p1 = await frameCount();
   await wait(400);
   const p2 = await frameCount();
+
   check('暂停后画面停止', p1 === p2, `${p1} → ${p2}`);
   await tapKey('KeyN');
   await wait(300);
@@ -460,8 +463,15 @@ async function main() {
   check('打开坏文件：弹出带原因的提示', await ev(`document.querySelector('.toast.show')?.textContent?.startsWith('加载失败 · ')`), await ev('document.querySelector(".toast")?.textContent'));
 
   // === 13. 截图（供人工检查；ui-game.png 对应 README 用的那张） ===
-  await ev(`window.api.openPath(${JSON.stringify(ROM_PATH)}).then(r => { window.__reopen = r; })`);
-  await waitFor('重新加载绿宝石', '!!window.__reopen');
+  // 重新打开绿宝石：返回值必须等到，否则截图和「上次游玩记录」都可能落在 GB 那一局上，
+  // 后续 resume.cjs 重启恢复的就不是绿宝石了
+  const reopen = await ev(`window.api.openPath(${JSON.stringify(ROM_PATH)})`);
+  check('重新加载绿宝石成功', !!reopen && reopen.ok === true, reopen?.error || reopen?.title);
+  const launchFile = path.join(PROFILE_DIR, 'launch.json');
+  const readLast = () => { try { return JSON.parse(fs.readFileSync(launchFile, 'utf-8')).lastRomPath; } catch { return null; } };
+  const t0 = Date.now();
+  while (Date.now() - t0 < 3000 && readLast() !== ROM_PATH) await wait(100);
+  check('打开游戏后把「上次游玩」写进启动状态', readLast() === ROM_PATH, `${Date.now() - t0}ms · ${String(readLast()).slice(0, 80)}`);
   await wait(3200);
   await openPanel('game');
   await screenshot('ui-game.png', true);

@@ -244,6 +244,18 @@ export function useEmulator(settings: AppSettings | null) {
   };
 
   const togglePlay = async (): Promise<void> => {
+    if (runningRef.current) {
+      // 暂停返回的帧数是「在途那一帧已经落地」的帧数：界面直接对齐它，
+      // 免得最后一帧的画面还在 IPC 路上时，界面数字比主进程慢一拍
+      const frame = await api.pauseFrame();
+      runningRef.current = false;
+      setRunning(false);
+      if (frame !== null) {
+        lastFrame.current = frame;
+        writeStats(frame, 0);
+      }
+      return;
+    }
     const isRunning = await api.pause();
     runningRef.current = isRunning;
     setRunning(isRunning);

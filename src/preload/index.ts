@@ -35,6 +35,7 @@ const api: ToolApi = {
   release: (buttons: string[]) => ipcRenderer.invoke('release', buttons),
   press: (button: string, frames?: number) => ipcRenderer.invoke('press', button, frames),
   pause: () => ipcRenderer.invoke('pause'),
+  pauseFrame: () => ipcRenderer.invoke('pause-frame'),
   setSpeed: (v: number) => ipcRenderer.invoke('set-speed', v),
   stepFrame: () => ipcRenderer.invoke('step-frame'),
   setAudio: (enabled: boolean) => ipcRenderer.invoke('set-audio', enabled),

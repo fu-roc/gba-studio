@@ -199,7 +199,8 @@ function assertTrusted(event: IpcMainInvokeEvent): void {
 function ipcHandle(channel: string, handler: (...args: any[]) => any): void {
   ipcMain.handle(channel, async (event: IpcMainInvokeEvent, ...args: unknown[]) => {
     assertTrusted(event);
-    return handler(...args);
+    // 事件对象必须原样透传：各 handler 的首参仍是 event，丢掉它会让 e.sender 变成 undefined
+    return handler(event, ...args);
   });
 }
 function ipcOn(channel: string, handler: (...args: any[]) => any): void {
@@ -285,6 +286,8 @@ function registerIpc(): void {
     if (name) await session.press(name, asInt(frames, 1, 600));
   });
   ipcHandle('pause', async () => session.togglePause());
+  ipcHandle('pause-frame', async () => session.pause());
+  ipcHandle('resume', async () => session.resume());
   ipcHandle('set-speed', async (_e, value: number) => {
     const speed = session.setSpeed(value);
     settings.speed = speed;
