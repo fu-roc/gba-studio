@@ -294,8 +294,14 @@ export function useEmulator(settings: AppSettings | null, immersive = false) {
     setSpeedState(s);
   };
 
+  /** 临时改速度（不写设置）：长按空格提速传倍速值，松开传 0 恢复原倍率 */
+  const setSpeedTemp = async (v: number): Promise<void> => {
+    const s = await api.setSpeedTemp(v);
+    setSpeedState(s);
+  };
+
   return {
     canvasRef, romInfo, running, speed, audioOn, statsRef, memory, playbackError,
-    openPath, togglePlay, doStep, toggleAudio, doReset, setSpeed, applyDisplay,
+    openPath, togglePlay, doStep, toggleAudio, doReset, setSpeed, setSpeedTemp, applyDisplay,
   };
 }

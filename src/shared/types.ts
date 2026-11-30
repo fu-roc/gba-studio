@@ -102,7 +102,9 @@ export interface AppSettings {
   volume: number;
   muted: boolean;
   speed: number;
-  /** 倍速档位：按 Space 在档位之间循环切换（1–16 的整数，升序） */
+  /** 长按空格的临时倍速（1–16 的整数），松开空格立刻恢复原来的速度 */
+  boostSpeed: number;
+  /** 倍速档位：工具条和控制面板里的快进按钮用哪几档（1–16 的整数，升序） */
   speedPresets: number[];
   zoom: number;
   filter: 'pixelated' | 'smooth';
@@ -119,6 +121,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   volume: 0.7,
   muted: false,
   speed: 1,
+  boostSpeed: 8,
   speedPresets: [1, 2, 4, 8, 16],
   zoom: 2,
   filter: 'pixelated',
@@ -194,6 +197,8 @@ export interface ToolApi {
   /** 读当前累计帧数（界面只显示 fps，这个接口给测试用） */
   frameCount(): Promise<number>;
   setSpeed(v: number): Promise<number>;
+  /** 临时改速度、不写进设置：长按空格提速和松开恢复都走它，磁盘上的 speed 保持不变 */
+  setSpeedTemp(v: number): Promise<number>;
   stepFrame(): Promise<number | null>;
   setAudio(enabled: boolean): Promise<boolean>;
   reset(): Promise<boolean>;

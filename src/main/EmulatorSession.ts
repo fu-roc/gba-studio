@@ -59,6 +59,8 @@ export class EmulatorSession {
   private nextCheatId = 1;
   private running = false;
   private speed = 1;
+  /** 长按空格的临时倍速；0 表示当前没在加速。存下来是为了松开空格时精确恢复原速度 */
+  private tempSpeed = 0;
   private audioEnabled = true;
   private frameCounter = 0;
   /** 当前会话编号：每次 open / close 递增，旧的异步操作据此判定自己已失效 */
@@ -139,6 +141,7 @@ export class EmulatorSession {
       if (myToken !== this.token) throw new Error(SESSION_REPLACED);
 
       this.speed = clampSpeed(settings.speed);
+      this.tempSpeed = 0;
       this.audioEnabled = !settings.muted;
       this.frameCounter = 0;
       const info: RomInfo = {
@@ -467,6 +470,30 @@ export class EmulatorSession {
 
   setSpeed(value: number): number {
     this.speed = clampSpeed(value);
+    // 用户自己定下的速度就是新的基准：正在长按空格加速时也一并清掉，
+    // 免得松开空格把速度又拽回加速前的老值。
+    this.tempSpeed = 0;
+    this.send('speed', { speed: this.speed });
+    return this.speed;
+  }
+
+  /**
+   * 临时改速度，不落盘：长按空格提速、松开空格恢复原倍率都走这里。
+   * 传 0 表示松开 —— 回到按下空格那一刻的速度；没按过空格就是空操作，
+   * 这样松开一个没生效过的加速不会把用户刚调好的速度改掉。
+   */
+  setSpeedTemp(value: number): number {
+    const target = Number(value);
+    if (!(target > 0)) {
+      if (this.tempSpeed) {
+        this.speed = this.tempSpeed;
+        this.tempSpeed = 0;
+        this.send('speed', { speed: this.speed });
+      }
+      return this.speed;
+    }
+    if (!this.tempSpeed) this.tempSpeed = this.speed;
+    this.speed = clampSpeed(target);
     this.send('speed', { speed: this.speed });
     return this.speed;
   }

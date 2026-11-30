@@ -63,12 +63,12 @@ export function App() {
   const latest = useRef({
     emu, toast,
     keyMap: settings?.keyMap ?? DEFAULT_SETTINGS.keyMap,
-    speedPresets: settings?.speedPresets ?? DEFAULT_SETTINGS.speedPresets,
+    boostSpeed: settings?.boostSpeed ?? DEFAULT_SETTINGS.boostSpeed,
   });
   latest.current = {
     emu, toast,
     keyMap: settings?.keyMap ?? DEFAULT_SETTINGS.keyMap,
-    speedPresets: settings?.speedPresets ?? DEFAULT_SETTINGS.speedPresets,
+    boostSpeed: settings?.boostSpeed ?? DEFAULT_SETTINGS.boostSpeed,
   };
 
   const step = useCallback(async () => {
@@ -77,13 +77,32 @@ export function App() {
     if (!ok && current.romInfo) notify('status.pauseFirst');
   }, []);
 
-  /** 空格切倍速：按控制面板里设的档位表往后挪一格，最后一档绕回第一档 */
-  const cycleSpeed = useCallback(() => {
-    const { emu: current, speedPresets } = latest.current;
-    const list = speedPresets.length ? speedPresets : DEFAULT_SETTINGS.speedPresets;
-    // 当前速度不在档位表里时 indexOf 返回 -1，正好落到第一档
-    const next = list[(list.indexOf(current.speed) + 1) % list.length];
-    if (next !== undefined && next !== current.speed) void current.setSpeed(next);
+  /**
+   * 空格一键两用：短按暂停 / 继续，按住超过 200ms 就临时提速到设置里的「长按倍速」，
+   * 松开再恢复原倍率。计时器在按下时启动，keyup 时按它有没有来得及触发来分流。
+   */
+  const spaceTimer = useRef(0);
+  const boostHeld = useRef(false);
+  // 空格按下时才算「这次按键归空格管」，否则在输入框里敲空格、松开时会误触发暂停
+  const spaceArmed = useRef(false);
+  const spaceDown = useCallback(() => {
+    window.clearTimeout(spaceTimer.current);
+    spaceArmed.current = true;
+    spaceTimer.current = window.setTimeout(() => {
+      boostHeld.current = true;
+      void latest.current.emu.setSpeedTemp(latest.current.boostSpeed);
+    }, 200);
+  }, []);
+  const spaceUp = useCallback(() => {
+    window.clearTimeout(spaceTimer.current);
+    if (!spaceArmed.current) return;
+    spaceArmed.current = false;
+    if (boostHeld.current) {
+      boostHeld.current = false;
+      void latest.current.emu.setSpeedTemp(0);
+      return;
+    }
+    void latest.current.emu.togglePlay();
   }, []);
 
   const reset = useCallback(async () => {
@@ -166,12 +185,22 @@ export function App() {
         || target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.tagName === 'SELECT';
     };
     // 键盘只释放自己按住的那一份：手柄 / 虚拟手柄按着同一个键时不会被连带松开
-    const releaseAll = (): void => { active.clear(); releaseSource('keyboard'); };
+    const releaseAll = (): void => {
+      active.clear();
+      releaseSource('keyboard');
+      // 切走窗口时可能收不到空格的 keyup：顺手把临时倍速收回来，别让它一直挂着
+      window.clearTimeout(spaceTimer.current);
+      spaceArmed.current = false;
+      if (boostHeld.current) {
+        boostHeld.current = false;
+        void latest.current.emu.setSpeedTemp(0);
+      }
+    };
     const onDown = (e: KeyboardEvent) => {
       if (isTextTarget(e.target)) return;
       // Esc 退出全屏：放在游戏按键之前，不参与键位映射
       if (e.code === 'Escape') { e.preventDefault(); if (!e.repeat) exitImmersive(); return; }
-      if (e.code === 'Space') { e.preventDefault(); if (!e.repeat) cycleSpeed(); return; }
+      if (e.code === 'Space') { e.preventDefault(); if (!e.repeat) spaceDown(); return; }
       if (e.code === 'KeyN') { e.preventDefault(); if (!e.repeat) void step(); return; }
       if ((e.ctrlKey || e.metaKey) && e.code === 'KeyR') { e.preventDefault(); if (!e.repeat) void reset(); return; }
       // 带修饰键的组合键不是游戏按键
@@ -183,6 +212,7 @@ export function App() {
       holdButton(button, 'keyboard');
     };
     const onUp = (e: KeyboardEvent) => {
+      if (e.code === 'Space') { spaceUp(); return; }
       const button = latest.current.keyMap[e.code];
       if (!button) return;
       active.delete(button);
@@ -197,7 +227,7 @@ export function App() {
       window.removeEventListener('blur', releaseAll);
       releaseAll();
     };
-  }, [step, reset, exitImmersive, cycleSpeed]);
+  }, [step, reset, exitImmersive, spaceDown, spaceUp]);
 
   const updateSettings = useCallback((patch: Partial<AppSettings>) => {
     setSettings((prev) => ({
@@ -226,6 +256,7 @@ export function App() {
     toggleAudio: () => void emu.toggleAudio(),
     doReset: () => void reset(),
     setSpeed: (v: number) => void emu.setSpeed(v),
+    setSpeedTemp: (v: number) => void emu.setSpeedTemp(v),
     screenshot: () => void api.screenshot().then((p) => { if (p) toast('status.savedShot', p.split(/[\\/]/).pop()); }),
     hold: (b: string) => holdButton(b, 'pad'),
     release: (b: string) => releaseButton(b, 'pad'),

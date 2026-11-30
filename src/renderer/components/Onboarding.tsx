@@ -75,8 +75,9 @@ export function Onboarding({ onComplete, keyMap }: Props) {
               <div><span>{t('key.ab')}</span><b>{buttonKeyLabel(keyMap, 'A')} / {buttonKeyLabel(keyMap, 'B')}</b></div>
               <div><span>{t('key.lr')}</span><b>{buttonKeyLabel(keyMap, 'L')} / {buttonKeyLabel(keyMap, 'R')}</b></div>
               <div><span>{t('key.startSelect')}</span><b>{buttonKeyLabel(keyMap, 'START')} / {buttonKeyLabel(keyMap, 'SELECT')}</b></div>
-              <div><span>{t('key.speedCycle')}</span><b>Space</b></div>
-          <div><span>{t('key.step')}</span><b>N</b></div>
+              <div><span>{t('key.spaceTap')}</span><b>Space</b></div>
+              <div><span>{t('key.spaceHold')}</span><b>Space</b></div>
+              <div><span>{t('key.step')}</span><b>N</b></div>
               <div><span>{t('key.reset')}</span><b>Ctrl+R</b></div>
             </div>
           </div>

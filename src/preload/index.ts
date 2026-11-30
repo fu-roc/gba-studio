@@ -40,6 +40,7 @@ const api: ToolApi = {
   pauseFrame: () => ipcRenderer.invoke('pause-frame'),
   frameCount: () => ipcRenderer.invoke('frame-count'),
   setSpeed: (v: number) => ipcRenderer.invoke('set-speed', v),
+  setSpeedTemp: (v: number) => ipcRenderer.invoke('set-speed-temp', v),
   stepFrame: () => ipcRenderer.invoke('step-frame'),
   setAudio: (enabled: boolean) => ipcRenderer.invoke('set-audio', enabled),
   reset: () => ipcRenderer.invoke('reset'),

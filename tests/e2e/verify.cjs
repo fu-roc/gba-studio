@@ -303,33 +303,38 @@ async function main() {
   await ev('window.api.setSpeed(1)');
   await wait(300);
 
-  // 空格切倍速：默认档位 1/2/4/8/16，连按两次应该从 1 → 2 → 4
+  // 空格一键两用：短按暂停 / 继续，长按临时提速、松开恢复原倍率
+  const speedText = () => ev('document.querySelector("[data-testid=sb-speed]")?.textContent?.replace("×", "")');
   await tapKey('Space');
-  await wait(300);
-  check('空格切到下一档倍速', await ev('document.querySelector("[data-testid=sb-speed]")?.textContent?.replace("×", "") === "2"'),
-    await ev('document.querySelector("[data-testid=sb-speed]")?.textContent'));
+  await waitFor('短按空格暂停', `document.querySelector('[data-testid=sb-msg]')?.textContent === "已暂停"`, 3000);
+  check('短按空格 = 暂停', true);
   await tapKey('Space');
-  await wait(300);
-  check('再按空格切到 4 倍速', await ev('document.querySelector("[data-testid=sb-speed]")?.textContent?.replace("×", "") === "4"'),
-    await ev('document.querySelector("[data-testid=sb-speed]")?.textContent'));
-  // 在控制面板里取消 2× 和 4×：档位表变成 1/8/16，当前 4 不在表里，再按空格应该落到第一档 1
-  await openPanel('control');
-  check('控制面板显示倍速档位开关', await ev('document.querySelectorAll("[data-testid=speed-presets] [data-preset]").length') === 16);
-  await click('[data-preset="2"]');
-  await wait(300);
-  await click('[data-preset="4"]');
-  await wait(300);
-  check('取消档位后工具条按钮跟着变短', await ev('document.querySelectorAll(".transport [data-speed]").length') === 3,
-    String(await ev('document.querySelectorAll(".transport [data-speed]").length')));
-  // 取消 4× 时当前速度被挪到剩下最小的 1×，再按空格走到下一档 8×
-  await tapKey('Space');
+  await waitFor('再短按一次继续', `document.querySelector('[data-testid=sb-msg]')?.textContent === "运行中"`, 3000);
+  check('短按空格 = 继续', true);
+  check('暂停 / 继续不动速度', (await speedText()) === '1', await speedText());
+  // 长按：默认「长按空格倍速」是 8×，按住 600ms 应该提到 8×，松开回到 1×
+  await sendKey('keyDown', KEYS.Space);
+  await waitFor('长按空格提速', `document.querySelector("[data-testid=sb-speed]")?.textContent?.replace("×", "") === "8"`, 3000);
+  check('长按空格临时提速', true);
+  await wait(600);
+  check('长按期间一直保持提速', (await speedText()) === '8', await speedText());
+  await sendKey('keyUp', KEYS.Space);
   await wait(400);
-  check('改档位后空格按新档位表循环', await ev('document.querySelector("[data-testid=sb-speed]")?.textContent?.replace("×", "") === "8"'),
-    await ev('document.querySelector("[data-testid=sb-speed]")?.textContent'));
-  // 还原默认档位，后面的用例还按 1/2/4/8/16 来
-  await click('[data-preset="2"]');
-  await wait(200);
-  await click('[data-preset="4"]');
+  check('松开空格恢复原倍率', (await speedText()) === '1', await speedText());
+  check('松开空格没有误触发暂停', (await statusText()) === '运行中', await statusText());
+  // 控制面板：档位开关还在，长按倍速能改成 4×
+  await openPanel('control');
+  check('控制面板显示快进档位开关', await ev('document.querySelectorAll("[data-testid=speed-presets] [data-preset]").length') === 16);
+  check('控制面板有长按倍速滑块', await ev('!!document.querySelector("[data-testid=boost-speed]")'));
+  await setInput('boost-speed', '4');
+  await wait(300);
+  await sendKey('keyDown', KEYS.Space);
+  await waitFor('长按倍速跟着设置走', `document.querySelector("[data-testid=sb-speed]")?.textContent?.replace("×", "") === "4"`, 3000);
+  check('长按倍速可以改成 4×', true);
+  await sendKey('keyUp', KEYS.Space);
+  await wait(400);
+  check('改完长按倍速后松开仍回到 1×', (await speedText()) === '1', await speedText());
+  await setInput('boost-speed', '8');
   await wait(300);
   await ev('window.api.setSpeed(1)');
   await wait(300);

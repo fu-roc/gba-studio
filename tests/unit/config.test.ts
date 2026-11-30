@@ -79,6 +79,15 @@ describe('ConfigService', () => {
     expect(sanitizeSettings(undefined).speedPresets).toEqual(DEFAULT_SETTINGS.speedPresets);
   });
 
+  it('长按倍速取整并收敛到 1–16，非法值回退默认', () => {
+    expect(DEFAULT_SETTINGS.boostSpeed).toBe(8);
+    expect(sanitizeSettings({ boostSpeed: 4.4 }).boostSpeed).toBe(4);
+    expect(sanitizeSettings({ boostSpeed: 99 }).boostSpeed).toBe(16);
+    expect(sanitizeSettings({ boostSpeed: 0 }).boostSpeed).toBe(1);
+    expect(sanitizeSettings({ boostSpeed: 'fast' }).boostSpeed).toBe(DEFAULT_SETTINGS.boostSpeed);
+    expect(sanitizeSettings(undefined).boostSpeed).toBe(DEFAULT_SETTINGS.boostSpeed);
+  });
+
   it('主题模式只认三个值，其余回落到跟随系统', () => {
     expect(sanitizeThemeMode('light')).toBe('light');
     expect(sanitizeThemeMode('dark')).toBe('dark');

@@ -16,6 +16,8 @@ export interface EmulatorView {
   toggleAudio: () => void;
   doReset: () => void;
   setSpeed: (v: number) => void;
+  /** 临时改速度（不写设置）：长按空格提速传倍速值，松开传 0 恢复原倍率 */
+  setSpeedTemp: (v: number) => void;
   screenshot: () => void;
   hold: (b: string) => void;
   release: (b: string) => void;

@@ -11,11 +11,11 @@ interface Props {
   onSettings: (patch: Partial<AppSettings>) => void;
 }
 
-/** 可选的全部档位：控制面板里勾选哪几档，空格就在哪几档之间循环 */
+/** 可选的全部档位：勾选哪几档，画面下方工具条就只显示这几档快进按钮 */
 const ALL_SPEEDS = Array.from({ length: 16 }, (_, i) => i + 1);
 
 /**
- * 倍速档位编辑：空格键在这些档位之间循环切换。
+ * 快进档位编辑：勾上哪几档，工具条上就出现哪几个快进按钮。
  * 至少留一档，取消最后一档没有意义，所以直接忽略。
  */
 function SpeedPresetEditor({ settings, emu, onSettings }: {
@@ -69,6 +69,13 @@ export function ControlPanel({ emu, settings, onSettings }: Props) {
         <div className="group">
           <div className="group-title">{t('control.speed')}</div>
           <SpeedPresetEditor settings={settings} emu={emu} onSettings={onSettings} />
+          <label className="field-label" style={{ marginTop: 10 }}>{t('control.boostSpeed')}</label>
+          <div className="kv">
+            <input type="range" id="boost-speed" min="1" max="16" step="1" value={settings.boostSpeed}
+              onChange={(e) => onSettings({ boostSpeed: Number(e.target.value) })}
+              style={{ width: '100%' }} data-testid="boost-speed" aria-label="Hold Space speed" />
+            <b>{settings.boostSpeed}×</b>
+          </div>
         </div>
 
         <div className="group">
@@ -98,7 +105,8 @@ export function ControlPanel({ emu, settings, onSettings }: Props) {
           <div className="group-title">{t('control.keymap')}</div>
           <KeyMapEditor settings={settings} onSettings={onSettings} />
           <div className="group-title" style={{ marginTop: 10 }}>{t('key.shortcutFixed')}</div>
-          <div className="kv"><span>{t('key.speedCycle')}</span><span>{shortcutLabel(['Space'])}</span></div>
+          <div className="kv"><span>{t('key.spaceTap')}</span><span>{shortcutLabel(['Space'])}</span></div>
+          <div className="kv"><span>{t('key.spaceHold')}</span><span>{shortcutLabel(['Space'])} · {settings.boostSpeed}×</span></div>
           <div className="kv"><span>{t('key.step')}</span><span>{shortcutLabel(['KeyN'])}</span></div>
           <div className="kv"><span>{t('key.reset')}</span><span>Ctrl+R</span></div>
         </div>

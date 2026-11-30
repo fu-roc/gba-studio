@@ -43,6 +43,7 @@ export function sanitizeSettings(raw: unknown): AppSettings {
     volume: clamp(src.volume, DEFAULT_SETTINGS.volume, 0, 1),
     muted: bool(src.muted, DEFAULT_SETTINGS.muted),
     speed: Math.round(clamp(src.speed, DEFAULT_SETTINGS.speed, 1, 16)),
+    boostSpeed: Math.round(clamp(src.boostSpeed, DEFAULT_SETTINGS.boostSpeed, 1, 16)),
     speedPresets: sanitizeSpeedPresets(src.speedPresets),
     zoom: Math.round(clamp(src.zoom, DEFAULT_SETTINGS.zoom, 1, 4)),
     filter: src.filter === 'smooth' ? 'smooth' : 'pixelated',

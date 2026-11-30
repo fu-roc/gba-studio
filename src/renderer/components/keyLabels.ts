@@ -28,11 +28,13 @@ export function keyCodeLabel(code: string): string {
   return NAMED[code] ?? code;
 }
 
-/** 当前按键映射里绑到某个手柄按钮的键；多键用「 / 」连接，没绑返回破折号 */
+/**
+ * 当前按键映射里绑到某个手柄按钮的键。改键是「一个按钮一个键」，只显示第一个；
+ * 旧配置里同一个按钮可能残留多个键，多出来的那些界面上不显示。
+ */
 export function buttonKeyLabel(keyMap: Record<string, string>, button: string): string {
-  const codes = Object.keys(keyMap).filter((code) => keyMap[code] === button);
-  if (!codes.length) return '—';
-  return codes.map(keyCodeLabel).join(' / ');
+  const code = Object.keys(keyMap).find((c) => keyMap[c] === button);
+  return code ? keyCodeLabel(code) : '—';
 }
 
 /** 组合键提示（暂停 / 单帧 / 重置）不参与改键，固定文案 */

@@ -358,6 +358,8 @@ function registerIpc(): void {
     await config.saveSettings(settings);
     return speed;
   });
+  /** 长按空格的临时倍速：只改模拟核心的速度，不写进设置文件（传 0 表示松开、恢复原速度） */
+  ipcHandle('set-speed-temp', async (_e, value: number) => session.setSpeedTemp(value));
   ipcHandle('step-frame', async () => session.stepFrame());
   ipcHandle('set-audio', async (_e, enabled: boolean) => {
     const ok = session.setAudio(enabled);
