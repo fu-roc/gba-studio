@@ -64,8 +64,19 @@ describe('ConfigService', () => {
     expect(loaded.filter).toBe('pixelated');
     expect(loaded.muted).toBe(DEFAULT_SETTINGS.muted);
     expect(loaded.keyMap).toEqual(DEFAULT_SETTINGS.keyMap);
-    expect(sanitizeSettings({ keyMap: { KeyQ: 'L', KeyW: 7 } }).keyMap).toEqual({ ...DEFAULT_SETTINGS.keyMap, KeyQ: 'L' });
+    // 键位是整体替换：只留配置里写明的键，默认键位不会偷偷混进来
+    expect(sanitizeSettings({ keyMap: { KeyQ: 'L', KeyW: 7 } }).keyMap).toEqual({ KeyQ: 'L' });
+    // 一个有效键都没有时回退到默认键位，否则游戏没法操作
+    expect(sanitizeSettings({ keyMap: {} }).keyMap).toEqual(DEFAULT_SETTINGS.keyMap);
     expect(sanitizeSettings(undefined)).toEqual(DEFAULT_SETTINGS);
+  });
+
+  it('倍速档位取整、去重、升序，非法值全部剔除', () => {
+    expect(sanitizeSettings({ speedPresets: [4, 2, 4, 0, 99, 2.4] }).speedPresets).toEqual([2, 4]);
+    // 全非法 / 不是数组 → 回退默认档位
+    expect(sanitizeSettings({ speedPresets: [] }).speedPresets).toEqual(DEFAULT_SETTINGS.speedPresets);
+    expect(sanitizeSettings({ speedPresets: 'fast' }).speedPresets).toEqual(DEFAULT_SETTINGS.speedPresets);
+    expect(sanitizeSettings(undefined).speedPresets).toEqual(DEFAULT_SETTINGS.speedPresets);
   });
 
   it('主题模式只认三个值，其余回落到跟随系统', () => {

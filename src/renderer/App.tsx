@@ -60,13 +60,30 @@ export function App() {
   }, [lang]);
 
   // 只注册一次的事件监听和快捷键，要调用最新的状态和回调，统一从这里取
-  const latest = useRef({ emu, toast, keyMap: settings?.keyMap ?? DEFAULT_SETTINGS.keyMap });
-  latest.current = { emu, toast, keyMap: settings?.keyMap ?? DEFAULT_SETTINGS.keyMap };
+  const latest = useRef({
+    emu, toast,
+    keyMap: settings?.keyMap ?? DEFAULT_SETTINGS.keyMap,
+    speedPresets: settings?.speedPresets ?? DEFAULT_SETTINGS.speedPresets,
+  });
+  latest.current = {
+    emu, toast,
+    keyMap: settings?.keyMap ?? DEFAULT_SETTINGS.keyMap,
+    speedPresets: settings?.speedPresets ?? DEFAULT_SETTINGS.speedPresets,
+  };
 
   const step = useCallback(async () => {
     const { emu: current, toast: notify } = latest.current;
     const ok = await current.doStep();
     if (!ok && current.romInfo) notify('status.pauseFirst');
+  }, []);
+
+  /** 空格切倍速：按控制面板里设的档位表往后挪一格，最后一档绕回第一档 */
+  const cycleSpeed = useCallback(() => {
+    const { emu: current, speedPresets } = latest.current;
+    const list = speedPresets.length ? speedPresets : DEFAULT_SETTINGS.speedPresets;
+    // 当前速度不在档位表里时 indexOf 返回 -1，正好落到第一档
+    const next = list[(list.indexOf(current.speed) + 1) % list.length];
+    if (next !== undefined && next !== current.speed) void current.setSpeed(next);
   }, []);
 
   const reset = useCallback(async () => {
@@ -154,7 +171,7 @@ export function App() {
       if (isTextTarget(e.target)) return;
       // Esc 退出全屏：放在游戏按键之前，不参与键位映射
       if (e.code === 'Escape') { e.preventDefault(); if (!e.repeat) exitImmersive(); return; }
-      if (e.code === 'Space') { e.preventDefault(); if (!e.repeat) void latest.current.emu.togglePlay(); return; }
+      if (e.code === 'Space') { e.preventDefault(); if (!e.repeat) cycleSpeed(); return; }
       if (e.code === 'KeyN') { e.preventDefault(); if (!e.repeat) void step(); return; }
       if ((e.ctrlKey || e.metaKey) && e.code === 'KeyR') { e.preventDefault(); if (!e.repeat) void reset(); return; }
       // 带修饰键的组合键不是游戏按键
@@ -180,13 +197,14 @@ export function App() {
       window.removeEventListener('blur', releaseAll);
       releaseAll();
     };
-  }, [step, reset, exitImmersive]);
+  }, [step, reset, exitImmersive, cycleSpeed]);
 
   const updateSettings = useCallback((patch: Partial<AppSettings>) => {
     setSettings((prev) => ({
       ...(prev ?? DEFAULT_SETTINGS),
       ...patch,
-      keyMap: { ...(prev?.keyMap ?? DEFAULT_SETTINGS.keyMap), ...(patch.keyMap ?? {}) },
+      // 键位整体替换，不跟旧值合并：改键后旧键位就该失效
+      keyMap: patch.keyMap ?? prev?.keyMap ?? DEFAULT_SETTINGS.keyMap,
     }));
     // 锁定亮 / 暗时先自己推一次：系统本来就是同一个明暗的话，
     // 主进程改 themeSource 不会触发 updated 事件，光等事件会漏掉这一次
@@ -244,7 +262,7 @@ export function App() {
             {active === 'debug' && settings.advancedMode && <DebugPanel memory={emu.memory} onToast={(msg) => toastRef.current?.show(msg)} />}
             {active === 'settings' && <SettingsPanel settings={settings} onSettings={updateSettings} />}
           </aside>
-          <Stage emu={emuView} />
+          <Stage emu={emuView} speedPresets={settings.speedPresets} />
         </div>
         <StatusBar message={statusText} status={status}
           romCode={emu.romInfo?.gameCode ?? ''} speed={emu.speed} audioOn={emu.audioOn} lang={lang} />

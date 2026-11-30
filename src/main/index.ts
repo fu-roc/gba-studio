@@ -459,7 +459,9 @@ function registerIpc(): void {
     settings = sanitizeSettings({
       ...settings,
       ...patch,
-      keyMap: { ...settings.keyMap, ...(patch.keyMap ?? {}) },
+      // 键位整体替换：只留补丁里的那些键。合并会把用户删掉的旧键位又带回来，
+      // 改完键按老键位照样能触发。
+      keyMap: patch.keyMap ?? settings.keyMap,
     });
     await config.saveSettings(settings);
     // 改主题要立刻作用到 nativeTheme：窗口底色、系统原生控件都跟着它走，

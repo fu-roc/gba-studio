@@ -102,6 +102,8 @@ export interface AppSettings {
   volume: number;
   muted: boolean;
   speed: number;
+  /** 倍速档位：按 Space 在档位之间循环切换（1–16 的整数，升序） */
+  speedPresets: number[];
   zoom: number;
   filter: 'pixelated' | 'smooth';
   theme: ThemeMode;
@@ -117,6 +119,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   volume: 0.7,
   muted: false,
   speed: 1,
+  speedPresets: [1, 2, 4, 8, 16],
   zoom: 2,
   filter: 'pixelated',
   theme: 'system',

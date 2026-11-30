@@ -163,6 +163,9 @@ const KEYS = {
   Backspace: { key: 'Backspace', code: 'Backspace', vk: 8 },
   KeyR: { key: 'r', code: 'KeyR', vk: 82 },
   Escape: { key: 'Escape', code: 'Escape', vk: 27 },
+  Space: { key: ' ', code: 'Space', vk: 32 },
+  KeyZ: { key: 'z', code: 'KeyZ', vk: 90 },
+  KeyQ: { key: 'q', code: 'KeyQ', vk: 81 },
 };
 const CTRL = 2;
 const sendKey = (type, def, { text, modifiers = 0 } = {}) => cmd('Input.dispatchKeyEvent', {
@@ -299,6 +302,82 @@ async function main() {
   check('快进时 fps 反映真实的模拟帧率', fps4 > 120, `fps=${fps4}`);
   await ev('window.api.setSpeed(1)');
   await wait(300);
+
+  // 空格切倍速：默认档位 1/2/4/8/16，连按两次应该从 1 → 2 → 4
+  await tapKey('Space');
+  await wait(300);
+  check('空格切到下一档倍速', await ev('document.querySelector("[data-testid=sb-speed]")?.textContent?.replace("×", "") === "2"'),
+    await ev('document.querySelector("[data-testid=sb-speed]")?.textContent'));
+  await tapKey('Space');
+  await wait(300);
+  check('再按空格切到 4 倍速', await ev('document.querySelector("[data-testid=sb-speed]")?.textContent?.replace("×", "") === "4"'),
+    await ev('document.querySelector("[data-testid=sb-speed]")?.textContent'));
+  // 在控制面板里取消 2× 和 4×：档位表变成 1/8/16，当前 4 不在表里，再按空格应该落到第一档 1
+  await openPanel('control');
+  check('控制面板显示倍速档位开关', await ev('document.querySelectorAll("[data-testid=speed-presets] [data-preset]").length') === 16);
+  await click('[data-preset="2"]');
+  await wait(300);
+  await click('[data-preset="4"]');
+  await wait(300);
+  check('取消档位后工具条按钮跟着变短', await ev('document.querySelectorAll(".transport [data-speed]").length') === 3,
+    String(await ev('document.querySelectorAll(".transport [data-speed]").length')));
+  // 取消 4× 时当前速度被挪到剩下最小的 1×，再按空格走到下一档 8×
+  await tapKey('Space');
+  await wait(400);
+  check('改档位后空格按新档位表循环', await ev('document.querySelector("[data-testid=sb-speed]")?.textContent?.replace("×", "") === "8"'),
+    await ev('document.querySelector("[data-testid=sb-speed]")?.textContent'));
+  // 还原默认档位，后面的用例还按 1/2/4/8/16 来
+  await click('[data-preset="2"]');
+  await wait(200);
+  await click('[data-preset="4"]');
+  await wait(300);
+  await ev('window.api.setSpeed(1)');
+  await wait(300);
+
+  // 倍速时音频不能断：在页面里挂一个计数钩子，数主进程推过来的音频块
+  await ev(`(() => {
+    window.__audioChunks = 0;
+    window.__offAudio = window.api.onAudio(() => { window.__audioChunks++; });
+  })()`);
+  await ev('window.api.setAudio(true)');
+  await ev('window.api.setSpeed(2)');
+  await wait(1200);
+  const chunksAt2x = await ev('window.__audioChunks');
+  check('2 倍速下音频仍在推流', chunksAt2x > 5, `chunks=${chunksAt2x}`);
+  await ev('window.api.setSpeed(8)');
+  await wait(1200);
+  const chunksAt8x = await ev('window.__audioChunks');
+  check('8 倍速下音频仍在推流', chunksAt8x > chunksAt2x, `${chunksAt2x} → ${chunksAt8x}`);
+  await ev('window.__offAudio && window.__offAudio()');
+  await ev('window.api.setSpeed(1)');
+  await wait(300);
+
+  // 改键只留新键位：把 A 键从 KeyZ 改到 KeyQ，旧键 KeyZ 就不该再触发 A
+  await openPanel('control');
+  const pressKey = async (def, holdMs = 250) => {
+    await sendKey('keyDown', def);
+    await wait(holdMs);
+    const held = await keyHeld(0x01);
+    await sendKey('keyUp', def);
+    await wait(200);
+    return held;
+  };
+  const aHeldByZ = await pressKey(KEYS.KeyZ);
+  check('默认 Z 是 A 键', aHeldByZ === true);
+  // 先点按钮进入监听，等 React 把 listening 状态刷上去再按新键
+  await click('[data-testid=keymap-A]');
+  await wait(200);
+  await ev(`document.querySelector('[data-testid=keymap-A]').dispatchEvent(new KeyboardEvent('keydown', { key: 'q', code: 'KeyQ', bubbles: true }))`);
+  await wait(300);
+  const boundLabel = await ev('document.querySelector("[data-testid=keymap-A]")?.textContent');
+  check('改键后按钮显示新键位', boundLabel === 'Q', boundLabel);
+  const aHeldByQ = await pressKey(KEYS.KeyQ);
+  check('新键位 KeyQ 触发 A 键', aHeldByQ === true);
+  const aHeldByZAfter = await pressKey(KEYS.KeyZ);
+  check('旧键位 KeyZ 不再触发 A 键', aHeldByZAfter === false);
+  await click('[data-testid=keymap-reset]');
+  await wait(300);
+  check('恢复默认键位后 Z 又能触发 A 键', (await pressKey(KEYS.KeyZ)) === true);
 
   await click('[data-testid=t-play]');
   await waitFor('暂停', `document.querySelector('[data-testid=sb-msg]')?.textContent === "已暂停"`);

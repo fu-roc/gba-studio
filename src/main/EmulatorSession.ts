@@ -265,7 +265,9 @@ export class EmulatorSession {
     return {
       name: 'gba-studio-audio',
       onAudioChunk: (chunk: AudioChunk): void => {
-        if (token !== this.token || !this.running || !this.audioEnabled || this.speed > 1) return;
+        // 倍速时照样把音频送出去：模拟核心一帧多跑几遍，音频块也跟着变多，
+        // 早先这里按 speed > 1 直接丢弃，导致一调倍速就静音。
+        if (token !== this.token || !this.running || !this.audioEnabled) return;
         const packet: AudioPacket = {
           buffer: toUint8(chunk.buffer),
           sampleRate: chunk.sampleRate || 131072,

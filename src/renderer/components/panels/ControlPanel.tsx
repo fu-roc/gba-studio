@@ -2,7 +2,6 @@ import React, { useEffect, useRef, useState } from 'react';
 import { useI18n } from '../../i18n';
 import type { EmulatorView } from '../Stage';
 import type { AppSettings } from '../../../shared/types';
-import { IconReset } from '../Icons';
 import { KeyMapEditor } from '../KeyMapEditor';
 import { shortcutLabel } from '../keyLabels';
 
@@ -12,7 +11,43 @@ interface Props {
   onSettings: (patch: Partial<AppSettings>) => void;
 }
 
-const SPEEDS = [1, 2, 4, 8, 16];
+/** 可选的全部档位：控制面板里勾选哪几档，空格就在哪几档之间循环 */
+const ALL_SPEEDS = Array.from({ length: 16 }, (_, i) => i + 1);
+
+/**
+ * 倍速档位编辑：空格键在这些档位之间循环切换。
+ * 至少留一档，取消最后一档没有意义，所以直接忽略。
+ */
+function SpeedPresetEditor({ settings, emu, onSettings }: {
+  settings: AppSettings;
+  emu: EmulatorView;
+  onSettings: (patch: Partial<AppSettings>) => void;
+}) {
+  const { t } = useI18n();
+  const toggle = (s: number): void => {
+    const cur = settings.speedPresets;
+    const has = cur.includes(s);
+    if (has && cur.length <= 1) return;
+    const next = (has ? cur.filter((v) => v !== s) : [...cur, s]).sort((a, b) => a - b);
+    const patch: Partial<AppSettings> = { speedPresets: next };
+    // 当前速度正好被取消掉时，顺手挪到剩下最小的那一档。
+    // 用 emu.speed 而不是 settings.speed：工具条和空格改速度只动模拟核心，
+    // 设置里的 speed 不一定跟着走，拿它判断会漏掉这种情况。
+    if (!next.includes(emu.speed)) patch.speed = next[0];
+    onSettings(patch);
+  };
+  return (
+    <>
+      <div className="group-title" style={{ marginTop: 10 }}>{t('control.speedPresets')}</div>
+      <div className="speed-group" data-testid="speed-presets">
+        {ALL_SPEEDS.map((s) => (
+          <button key={s} className={settings.speedPresets.includes(s) ? 'on' : ''} data-preset={s}
+            aria-pressed={settings.speedPresets.includes(s)} onClick={() => toggle(s)}>{s}×</button>
+        ))}
+      </div>
+    </>
+  );
+}
 
 export function ControlPanel({ emu, settings, onSettings }: Props) {
   const { t } = useI18n();
@@ -30,31 +65,15 @@ export function ControlPanel({ emu, settings, onSettings }: Props) {
     <>
       <div className="panel-head"><h2>{t('control.title')}</h2><p>{t('control.subtitle')}</p></div>
       <div className="panel-body">
-        <div className="group">
-          <div className="group-title">{t('control.playback')}</div>
-          <div className="btn-row" style={{ marginBottom: 7 }}>
-            <button className="btn sm" id="pause" style={{ flex: 1 }} onClick={emu.togglePlay} data-testid="pause">{t('control.pause')}</button>
-            <button className="btn sm" id="step" style={{ flex: 1 }} onClick={emu.doStep} data-testid="step">{t('control.step')}</button>
-          </div>
-          <button className="btn" id="reset" onClick={emu.doReset}><IconReset size={15} /> {t('control.reset')}</button>
-        </div>
-
+        {/* 暂停 / 步进 / 重置 / 静音 / 切速度都在画面下方的工具条上，这里只放设置项，避免同一件事两套开关 */}
         <div className="group">
           <div className="group-title">{t('control.speed')}</div>
-          <div className="speed-group" id="speedRow" style={{ display: 'flex' }}>
-            {SPEEDS.map((s) => (
-              <button key={s} className={emu.speed === s ? 'on' : ''} data-speed={s}
-                onClick={() => emu.setSpeed(s)}>{s}×</button>
-            ))}
-          </div>
+          <SpeedPresetEditor settings={settings} emu={emu} onSettings={onSettings} />
         </div>
 
         <div className="group">
           <div className="group-title">{t('control.audio')}</div>
-          <button className={'btn' + (emu.audioOn ? ' on' : '')} id="audioToggle" onClick={emu.toggleAudio} data-testid="audio-toggle">
-            <span>{emu.audioOn ? t('control.audioOn') : t('control.audioOff')}</span>
-          </button>
-          <label className="field-label">{t('control.audio')}</label>
+          <label className="field-label">{t('control.volume')}</label>
           <input type="range" min="0" max="100" value={Math.round(volume * 100)}
             onChange={(e) => commitVolume(Number(e.target.value) / 100)} style={{ width: '100%' }} aria-label="Volume" />
         </div>
@@ -79,7 +98,8 @@ export function ControlPanel({ emu, settings, onSettings }: Props) {
           <div className="group-title">{t('control.keymap')}</div>
           <KeyMapEditor settings={settings} onSettings={onSettings} />
           <div className="group-title" style={{ marginTop: 10 }}>{t('key.shortcutFixed')}</div>
-          <div className="kv"><span>{t('key.pauseStep')}</span><span>{shortcutLabel(['Space', 'KeyN'])}</span></div>
+          <div className="kv"><span>{t('key.speedCycle')}</span><span>{shortcutLabel(['Space'])}</span></div>
+          <div className="kv"><span>{t('key.step')}</span><span>{shortcutLabel(['KeyN'])}</span></div>
           <div className="kv"><span>{t('key.reset')}</span><span>Ctrl+R</span></div>
         </div>
       </div>

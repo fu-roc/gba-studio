@@ -10,6 +10,16 @@ export const sanitizeThemeMode = (value: unknown): ThemeMode => (
   value === 'light' || value === 'dark' ? value : 'system'
 );
 
+/** 倍速档位：1–16 的整数、去重、升序；全是非法值或为空时回退到默认档位 */
+export function sanitizeSpeedPresets(raw: unknown): number[] {
+  const list = Array.isArray(raw) ? raw : [];
+  const out = [...new Set(list
+    .map((v) => Math.round(Number(v)))
+    .filter((v) => Number.isFinite(v) && v >= 1 && v <= 16))]
+    .sort((a, b) => a - b);
+  return out.length ? out : [...DEFAULT_SETTINGS.speedPresets];
+}
+
 const clamp = (value: unknown, fallback: number, min: number, max: number): number => {
   const n = Number(value);
   return Number.isFinite(n) ? Math.min(max, Math.max(min, n)) : fallback;
@@ -19,17 +29,21 @@ const clamp = (value: unknown, fallback: number, min: number, max: number): numb
 export function sanitizeSettings(raw: unknown): AppSettings {
   const src = (raw && typeof raw === 'object' ? raw : {}) as Record<string, unknown>;
   const bool = (value: unknown, fallback: boolean): boolean => (typeof value === 'boolean' ? value : fallback);
-  const keyMap: Record<string, string> = { ...DEFAULT_SETTINGS.keyMap };
+  // 键位是整体替换而不是和默认值合并：用户改过的键位就只留改过的那些，
+  // 合并会把旧键位留在映射里，按旧键仍然生效。空对象/损坏值才回退到默认键位。
+  const keyMap: Record<string, string> = {};
   if (src.keyMap && typeof src.keyMap === 'object') {
     for (const [code, button] of Object.entries(src.keyMap as Record<string, unknown>)) {
-      if (typeof button === 'string') keyMap[code] = button;
+      if (typeof button === 'string' && button) keyMap[code] = button;
     }
   }
+  if (!Object.keys(keyMap).length) Object.assign(keyMap, DEFAULT_SETTINGS.keyMap);
   return {
     language: src.language === 'en-US' ? 'en-US' : 'zh-CN',
     volume: clamp(src.volume, DEFAULT_SETTINGS.volume, 0, 1),
     muted: bool(src.muted, DEFAULT_SETTINGS.muted),
     speed: Math.round(clamp(src.speed, DEFAULT_SETTINGS.speed, 1, 16)),
+    speedPresets: sanitizeSpeedPresets(src.speedPresets),
     zoom: Math.round(clamp(src.zoom, DEFAULT_SETTINGS.zoom, 1, 4)),
     filter: src.filter === 'smooth' ? 'smooth' : 'pixelated',
     theme: sanitizeThemeMode(src.theme),

@@ -24,7 +24,7 @@ export interface EmulatorView {
   toggleImmersive: () => void;
 }
 
-const SPEEDS = [1, 2, 4, 8, 16];
+/** 工具条只放档位按钮：档位表来自设置，和控制面板共用同一份 */
 
 const PAD_BUTTONS: { btn: string; label: string; cls: string }[] = [
   { btn: 'UP', label: '▲', cls: 'up' },
@@ -33,7 +33,7 @@ const PAD_BUTTONS: { btn: string; label: string; cls: string }[] = [
   { btn: 'RIGHT', label: '▶', cls: 'right' },
 ];
 
-export function Stage({ emu }: { emu: EmulatorView }) {
+export function Stage({ emu, speedPresets }: { emu: EmulatorView; speedPresets: number[] }) {
   const { t } = useI18n();
   const [padOpen, setPadOpen] = useState(false);
   const [held, setHeld] = useState<Set<string>>(new Set());
@@ -91,7 +91,7 @@ export function Stage({ emu }: { emu: EmulatorView }) {
         <button className="tbtn" id="tStep" onClick={emu.doStep} title={t('control.step')} aria-label={t('control.step')} data-testid="t-step"><IconStep size={15} /></button>
         <div className="tsep" />
         <div className="speed-group">
-          {SPEEDS.map((s) => (
+          {speedPresets.map((s) => (
             <button key={s} className={emu.speed === s ? 'on' : ''} data-speed={s}
               onClick={() => emu.setSpeed(s)} aria-label={`${s}×`}>{s}×</button>
           ))}
