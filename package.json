@@ -89,7 +89,7 @@
         }
       ],
       "icon": "build/icon.ico",
-      "artifactName": "${productName}-${version}-${arch}.${ext}"
+      "artifactName": "GBA-Studio-${version}-${arch}.${ext}"
     },
     "nsis": {
       "oneClick": false,
@@ -100,7 +100,7 @@
       "shortcutName": "GBA Studio"
     },
     "portable": {
-      "artifactName": "${productName}-${version}-Portable.${ext}"
+      "artifactName": "GBA-Studio-${version}-Portable.${ext}"
     },
     "publish": [
       {
