@@ -87,6 +87,33 @@ function isCheatRule(rule: unknown): rule is CheatRule {
 const writeChains = new Map<string, Promise<void>>();
 
 /**
+ * Windows 上 rename 覆盖同名文件偶尔会拿到 EPERM/EBUSY：杀毒软件、索引服务、
+ * 资源管理器预览都会短暂持有目标文件句柄。这类冲突是瞬时的，退避重试即可，
+ * 否则这次写入直接丢失（「上次游玩」就是这么丢的）。
+ */
+const RENAME_RETRY_DELAYS_MS = [20, 60, 150, 300];
+
+export async function renameWithRetry(
+  from: string,
+  to: string,
+  rename: (from: string, to: string) => Promise<void> = fs.rename,
+  delays: number[] = RENAME_RETRY_DELAYS_MS,
+): Promise<void> {
+  for (let attempt = 0; ; attempt += 1) {
+    try {
+      await rename(from, to);
+      return;
+    } catch (err) {
+      const code = (err as { code?: string }).code;
+      const delay = delays[attempt];
+      const transient = code === 'EPERM' || code === 'EBUSY' || code === 'EACCES';
+      if (!transient || delay === undefined) throw err;
+      await new Promise((resolve) => setTimeout(resolve, delay));
+    }
+  }
+}
+
+/**
  * 原子写 JSON：先写同目录临时文件再 rename 覆盖。
  * 直接 writeFile 时若进程被杀或掉电，会留下半截 JSON，读回来就整份配置丢失。
  */
@@ -97,7 +124,7 @@ function writeJsonAtomic(file: string, data: unknown): Promise<void> {
     const tmp = `${file}.${process.pid}.${Math.random().toString(36).slice(2, 8)}.tmp`;
     try {
       await fs.writeFile(tmp, JSON.stringify(data, null, 2), 'utf-8');
-      await fs.rename(tmp, file);
+      await renameWithRetry(tmp, file);
     } catch (err) {
       await fs.rm(tmp, { force: true }).catch(() => { /* 清理失败忽略 */ });
       throw err;
@@ -113,6 +140,18 @@ function writeJsonAtomic(file: string, data: unknown): Promise<void> {
 
 /** 设置、启动状态、金手指规则的持久化 */
 export class ConfigService {
+  /** 可选的错误出口：写盘失败在界面上不会立刻显形，至少要在日志里留下痕迹 */
+  private reporter: { error(message: string, err?: unknown): void } | null = null;
+
+  /** 启动顺序决定一切：日志服务在 ConfigService 之后才建好，这里补挂 */
+  setReporter(reporter: { error(message: string, err?: unknown): void }): void {
+    this.reporter = reporter;
+  }
+
+  private report(message: string, err: unknown): void {
+    this.reporter?.error(message, err);
+  }
+
   /**
    * 启动状态的「读-改-写」串行队列。只串行化写盘是不够的：
    * 两个 markPlayed 同时读到同一份旧库，各自加一条再先后写回，先写的那条就丢了。
@@ -132,7 +171,10 @@ export class ConfigService {
   async saveSettings(settings: AppSettings): Promise<AppSettings> {
     try {
       await writeJsonAtomic(this.paths.settingsFile, settings);
-    } catch { /* 配置写入失败不致命 */ }
+    } catch (err) {
+      // 不致命，但必须留痕：设置没落盘时界面会以为已经保存
+      this.report('save settings failed', err);
+    }
     return settings;
   }
 
@@ -153,7 +195,10 @@ export class ConfigService {
   async saveLaunchState(state: LaunchState): Promise<void> {
     try {
       await writeJsonAtomic(this.paths.launchFile, state);
-    } catch { /* 状态写入失败不致命 */ }
+    } catch (err) {
+      // 静默吞掉会让「上次游玩」悄悄丢失，重启后恢复的不是刚玩的那个游戏
+      this.report('save launch state failed', err);
+    }
   }
 
   /** 串行执行一次启动状态的读-改-写，返回值来自 mutator */
@@ -190,6 +235,14 @@ export class ConfigService {
     });
   }
 
+  /** 引导页跳过/完成后置位：同样走串行队列，避免覆盖同时写入的最近游玩记录 */
+  markOnboardingDone(): Promise<LaunchState> {
+    return this.mutateLaunchState((state) => {
+      state.onboardingDone = true;
+      return state;
+    });
+  }
+
   async setFavorite(romPath: string, favorite: boolean): Promise<boolean> {
     const key = normalizeRomPath(romPath);
     await this.mutateLaunchState((state) => {
@@ -216,6 +269,8 @@ export class ConfigService {
   async saveCheats(cheats: CheatRule[]): Promise<void> {
     try {
       await writeJsonAtomic(this.paths.cheatsFile, cheats);
-    } catch { /* 金手指写入失败不致命 */ }
+    } catch (err) {
+      this.report('save cheats failed', err);
+    }
   }
 }

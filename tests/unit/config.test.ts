@@ -2,7 +2,7 @@ import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { ConfigService, sanitizeSettings, sanitizeLibrary, sanitizeThemeMode } from '../../src/main/ConfigService';
+import { ConfigService, sanitizeSettings, sanitizeLibrary, sanitizeThemeMode, renameWithRetry } from '../../src/main/ConfigService';
 import { DEFAULT_SETTINGS } from '../../src/shared/types';
 
 describe('ConfigService', () => {
@@ -139,5 +139,31 @@ describe('ConfigService', () => {
     expect(cheats.map((c) => c.id)).toEqual([2]);
     await fs.writeFile(fakePaths.cheatsFile, '{not json');
     expect(await config.loadCheats()).toEqual([]);
+  });
+});
+
+describe('renameWithRetry', () => {
+  const err = (code: string): Error => Object.assign(new Error(code), { code });
+
+  it('目标被瞬时占用时重试到成功', async () => {
+    let calls = 0;
+    const rename = async (): Promise<void> => {
+      calls += 1;
+      if (calls < 3) throw err('EPERM');
+    };
+    await renameWithRetry('a.tmp', 'a.json', rename, [0, 0, 0]);
+    expect(calls).toBe(3);
+  });
+
+  it('重试用完仍失败则抛出，由调用方记录', async () => {
+    const rename = async (): Promise<void> => { throw err('EBUSY'); };
+    await expect(renameWithRetry('a.tmp', 'a.json', rename, [0, 0])).rejects.toThrow('EBUSY');
+  });
+
+  it('非瞬时错误不重试', async () => {
+    let calls = 0;
+    const rename = async (): Promise<void> => { calls += 1; throw err('ENOSPC'); };
+    await expect(renameWithRetry('a.tmp', 'a.json', rename, [0, 0, 0])).rejects.toThrow('ENOSPC');
+    expect(calls).toBe(1);
   });
 });

@@ -318,10 +318,10 @@ function registerIpc(): void {
   });
 
   ipcHandle('get-launch-state', async (): Promise<LaunchState> => config.loadLaunchState());
+  // 走 ConfigService 的串行队列：自己「读-改-写」会拿旧快照覆盖掉同时进行的 markPlayed，
+  // 「上次游玩」就会被引导页那次写入悄悄改回去
   ipcHandle('set-onboarding-done', async (): Promise<boolean> => {
-    const state = await config.loadLaunchState();
-    state.onboardingDone = true;
-    await config.saveLaunchState(state);
+    await config.markOnboardingDone();
     return true;
   });
 
@@ -552,6 +552,7 @@ if (!gotTheLock) {
     log = new LogService(paths);
     log.init();
     config = new ConfigService(paths);
+    config.setReporter(log);
     settings = await config.loadSettings();
     // 必须赶在创建窗口之前：窗口底色和 nativeTheme 的初值都依赖它
     applyThemeMode(settings.theme);

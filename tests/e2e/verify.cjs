@@ -510,6 +510,12 @@ async function main() {
   const readLast = () => { try { return JSON.parse(fs.readFileSync(launchFile, 'utf-8')).lastRomPath; } catch { return null; } };
   const t0 = Date.now();
   while (Date.now() - t0 < 3000 && readLast() !== ROM_PATH) await wait(100);
+  // 失败时把主进程日志尾部带出来：光看 launch.json 分不清是没写、还是被别的写入盖掉
+  if (readLast() !== ROM_PATH) {
+    const logFile = path.join(PROFILE_DIR, 'logs', 'gba-studio.log');
+    const tail = fs.existsSync(logFile) ? fs.readFileSync(logFile, 'utf-8').slice(-1500) : '(无日志)';
+    console.log('      启动状态未更新，主进程日志尾部:\n' + tail);
+  }
   check('打开游戏后把「上次游玩」写进启动状态', readLast() === ROM_PATH, `${Date.now() - t0}ms · ${String(readLast()).slice(0, 80)}`);
   await wait(3200);
   await openPanel('game');
