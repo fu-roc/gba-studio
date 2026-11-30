@@ -51,8 +51,9 @@ GBA Studio
 node-mgba 依赖 koffi（FFI）和 sharp（图像编码），二者都加载原生 `.node` 模块。在 asar 内这些原生模块加载失败（sharp 检测 asar 后复制到 temp 的机制在本环境失败）。为保证打包版可运行，`build.asar = false`，所有文件以普通目录打包。代价是安装目录文件较多，但换来原生模块的可靠运行。
 
 ### 自动更新
-- 安装版（NSIS）通过 electron-updater + GitHub Releases 检查更新
+- 安装版（NSIS）通过 electron-updater + GitHub Releases 检查更新，仓库为 [fu-roc/gba-studio](https://github.com/fu-roc/gba-studio)
 - 便携版没有 `app-update.yml`，自动跳过更新检查
+- 发布流程见 [RELEASE.md](RELEASE.md)
 - 检查更新受设置 `checkUpdates` 控制，可在设置页关闭
 
 ## 数据流

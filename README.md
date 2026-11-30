@@ -76,7 +76,7 @@ npm run verify         # 端到端验证（需工作区有绿宝石 ROM）
 npm run dist           # 打包（输出到 release/）
 ```
 
-打 tag 推送（`git tag v1.0.1 && git push --tags`）会触发 GitHub Actions 自动构建并发布到 Releases，安装版据此自动更新。
+打 tag 推送（`git tag v1.0.1 && git push --tags`）会触发 GitHub Actions 自动构建并发布到 Releases，安装版据此自动更新。详见 [发布流程](docs/RELEASE.md)。
 
 技术栈：TypeScript + Electron 38 + React 18 + Vite 6 + node-mgba 0.3.2 + electron-updater + Vitest。
 
