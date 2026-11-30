@@ -39,6 +39,17 @@ gh release create v1.0.1 \
 
 - 产物目录 `release/`，已在 `.gitignore` 中忽略
 - 打包使用 `asar: false`，因为 node-mgba 的原生模块需要以真实文件形式存在
-- 若 electron-builder 在 `winCodeSign` 缓存解压阶段报符号链接权限错误，删除
-  `%LOCALAPPDATA%\electron-builder\Cache\winCodeSign` 后重试，或用管理员终端再跑一次
+- 若 electron-builder 在 `winCodeSign` 缓存解压阶段报符号链接权限错误
+  （`Cannot create symbolic link ... darwin/10.12/lib/libcrypto.dylib`，普通用户没有创建符号链接的特权），
+  用下面的参数跳过签名与 exe 改写即可，本项目的发布包本来也不签名：
+
+  ```bash
+  CSC_IDENTITY_AUTO_DISCOVERY=false \
+  ELECTRON_BUILDER_BINARIES_MIRROR=https://npmmirror.com/mirrors/electron-builder-binaries/ \
+  npx electron-builder --win nsis --publish never -c.win.signAndEditExecutable=false
+  ```
+
+  `ELECTRON_BUILDER_BINARIES_MIRROR` 用于在 GitHub Releases 下载 nsis/winCodeSign 资源超时的网络环境下改走国内镜像。
+- 注意：`-c.win.signAndEditExecutable=false` 会跳过 rcedit，exe 图标与版本信息保持 Electron 默认值；
+  需要正规图标的发行版请在管理员终端（或开启 Windows 开发者模式的机器）里去掉该参数重新打包。
 - `npm run repack:asar` 是手动重打包 app.asar 的降级方案，需要先有 `release/win-unpacked`
