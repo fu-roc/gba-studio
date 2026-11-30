@@ -22,14 +22,14 @@
 ## 安装
 
 ### 便携版（推荐先试）
-1. 下载 `GBA-Studio-1.0.0-Portable.zip`
-2. 解压到任意目录
-3. 双击 `GBA Studio.exe`
+1. 到 [Releases](https://github.com/fu-roc/gba-studio/releases) 下载 `GBA Studio 1.0.0 Portable.exe`
+2. 放到任意目录，双击运行
+3. 首次运行会在 exe 旁生成 `data/` 目录
 
 便携版把配置、存档、日志都写在 exe 同目录的 `data/`，换电脑时连同目录一起拷走即可。
 
 ### 安装版
-运行 NSIS 安装器，安装后可创建桌面和开始菜单快捷方式。安装版把数据写到 `%APPDATA%\GBA Studio`。
+下载 Releases 里的 NSIS 安装器，安装后可创建桌面和开始菜单快捷方式，并支持自动更新。安装版把数据写到 `%APPDATA%\GBA Studio`。
 
 > Windows 会对未签名应用显示 SmartScreen 提示，点「更多信息 → 仍要运行」即可。详见 [签名说明](docs/SIGNING.md)。
 
@@ -37,7 +37,7 @@
 
 首次启动会显示三步引导：确认版权声明、选择 ROM、查看键位速查。之后启动会自动恢复上次游玩的游戏。
 
-| 操作 | 按键 |
+| 操作 | 默认按键 |
 |---|---|
 | 方向 | ↑ ↓ ← → |
 | A / B | Z / X |
@@ -46,6 +46,8 @@
 | 暂停 / 继续 | Space |
 | 单帧步进 | N |
 | 重置 | Ctrl + R |
+
+游戏按键可以在「控制」面板里点按钮后按新键重新绑定，引导页的速查表会跟着变。
 
 详细见 [用户指南](docs/USER_GUIDE.md)。
 
@@ -66,11 +68,15 @@
 npm install
 npm run build          # 编译主进程 + 构建渲染层
 npm start              # 启动（自动清 ELECTRON_RUN_AS_NODE）
+npm run dev:hot        # 开发模式：Vite dev server + Electron，改界面热更新
 npm test               # Vitest 单元测试
 npm run typecheck      # 主进程 + 渲染层类型检查
 npm run lint           # ESLint（含 react-hooks 规则）
 npm run verify         # 端到端验证（需工作区有绿宝石 ROM）
+npm run dist           # 打包（输出到 release/）
 ```
+
+打 tag 推送（`git tag v1.0.1 && git push --tags`）会触发 GitHub Actions 自动构建并发布到 Releases，安装版据此自动更新。
 
 技术栈：TypeScript + Electron 38 + React 18 + Vite 6 + node-mgba 0.3.2 + electron-updater + Vitest。
 
