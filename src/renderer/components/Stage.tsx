@@ -9,8 +9,8 @@ export interface EmulatorView {
   running: boolean;
   speed: number;
   audioOn: boolean;
-  /** 帧数 / fps 的 DOM 挂载点：由 useEmulator 直接写 textContent，不参与 React 渲染 */
-  statsRef: React.MutableRefObject<{ frame: HTMLElement | null; fps: HTMLElement | null }>;
+  /** fps 的 DOM 挂载点：由 useEmulator 直接写 textContent，不参与 React 渲染 */
+  statsRef: React.MutableRefObject<{ fps: HTMLElement | null }>;
   togglePlay: () => void;
   doStep: () => void;
   toggleAudio: () => void;
@@ -84,7 +84,6 @@ export function Stage({ emu }: { emu: EmulatorView }) {
           title={t('control.audio')} aria-label={t('control.audio')} data-testid="t-audio"><IconVolume size={15} muted={!emu.audioOn} /></button>
         <button className="tbtn" id="tReset" onClick={emu.doReset} title={t('control.reset')} aria-label={t('control.reset')} data-testid="t-reset"><IconReset size={15} /></button>
         <div className="tsep" />
-        <div className="stat-mini">{t('status.frame')} <b data-testid="frame-count" ref={(el) => { emu.statsRef.current.frame = el; }}>0</b></div>
         <div className="stat-mini"><b data-testid="fps" ref={(el) => { emu.statsRef.current.fps = el; }}>—</b> fps</div>
       </div>
 

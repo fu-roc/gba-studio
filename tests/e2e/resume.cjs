@@ -69,9 +69,9 @@ async function main() {
     };
 
     // 自动恢复：launch.json 里有 lastRomPath，应跳过引导直接加载并出画面
-    await waitFor('自动恢复上次游戏', `!document.querySelector('[data-testid=onboarding]') && Number(document.querySelector('[data-testid=frame-count]')?.textContent || 0) > 5`);
+    await waitFor('自动恢复上次游戏', `!document.querySelector('[data-testid=onboarding]') && window.api.frameCount().then(n => n > 5)`);
     const docTitle = await ev('document.querySelector("[data-testid=doc-title]")?.textContent || ""');
-    const frameCount = await ev('Number(document.querySelector("[data-testid=frame-count]")?.textContent || 0)');
+    const frameCount = await ev('window.api.frameCount()');
     check('重启自动恢复上次游戏', docTitle.includes('POKEMON EMER'), `标题栏: ${docTitle} · 帧: ${frameCount}`);
     check('恢复后状态栏显示运行中', (await ev('document.querySelector("[data-testid=sb-msg]")?.textContent')) === '运行中');
 

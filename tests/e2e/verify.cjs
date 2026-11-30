@@ -129,7 +129,8 @@ const waitFor = async (label, expr, timeoutMs = 12000) => {
   throw new Error(`等待超时: ${label}`);
 };
 
-const frameCount = () => ev('Number(document.querySelector("[data-testid=frame-count]")?.textContent || 0)');
+/** 界面只显示 fps，帧数从主进程读：拿到的是模拟核心的累计帧数，不受 IPC 画面在途影响 */
+const frameCount = () => ev('window.api.frameCount()');
 const statusText = () => ev('document.querySelector("[data-testid=sb-msg]")?.textContent || ""');
 const keyHeld = (bit) => ev(`window.api.readMemory(${KEYINPUT}).then(v => (v & ${bit}) === 0)`);
 const openPanel = async (id) => {
@@ -239,7 +240,7 @@ async function main() {
   await waitFor('ROM 加载', '!!window.__openResult');
   const openResult = await ev('window.__openResult');
   check('ROM 加载成功', !!openResult && openResult.ok === true, openResult?.title || openResult?.error);
-  await waitFor('帧渲染', 'Number(document.querySelector("[data-testid=frame-count]")?.textContent || 0) > 5');
+  await waitFor('帧渲染', 'window.api.frameCount().then(n => n > 5)');
   check('实时帧渲染', true, `frameCount=${await frameCount()}`);
   const nonBlack = await ev(`(() => {
     const c = document.getElementById('screen');

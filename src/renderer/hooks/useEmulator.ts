@@ -118,10 +118,10 @@ export function useEmulator(settings: AppSettings | null) {
   const [audioOn, setAudioOn] = useState(true);
   const [memory, setMemory] = useState<MemoryPacket | null>(null);
   /**
-   * 帧数 / fps 直接写到 DOM，不走 React state。
-   * 这两个值每秒刷新 10 次，放进 state 会让 App 及其下所有面板跟着重渲染。
+   * fps 直接写到 DOM，不走 React state。
+   * 这个值每秒刷新 10 次，放进 state 会让 App 及其下所有面板跟着重渲染。
    */
-  const statsRef = useRef<{ frame: HTMLElement | null; fps: HTMLElement | null }>({ frame: null, fps: null });
+  const statsRef = useRef<{ fps: HTMLElement | null }>({ fps: null });
   const [playbackError, setPlaybackError] = useState<string | null>(null);
 
   const ctxRef = useRef<CanvasRenderingContext2D | null>(null);
@@ -136,10 +136,9 @@ export function useEmulator(settings: AppSettings | null) {
   const lastUi = useRef(0);
   const runningRef = useRef(false);
 
-  /** 把帧数 / fps 写进界面上的两个数字节点（没有节点时忽略） */
-  const writeStats = useCallback((frameCount: number, fps: number) => {
-    const { frame, fps: fpsEl } = statsRef.current;
-    if (frame) frame.textContent = String(frameCount);
+  /** 把 fps 写进界面上的数字节点（没有节点时忽略） */
+  const writeStats = useCallback((fps: number) => {
+    const { fps: fpsEl } = statsRef.current;
     if (fpsEl) fpsEl.textContent = fps ? String(fps) : '—';
   }, []);
 
@@ -199,7 +198,7 @@ export function useEmulator(settings: AppSettings | null) {
     // 暂停后单帧步进时每一帧都要立即显示，不节流
     if (!runningRef.current || !lastUi.current || now - lastUi.current >= UI_REFRESH_MS) {
       lastUi.current = now;
-      writeStats(f.frameCounter, samples.length
+      writeStats(samples.length
         ? Math.round(samples.reduce((a, b) => a + b, 0) / samples.length)
         : 0);
     }
@@ -215,7 +214,7 @@ export function useEmulator(settings: AppSettings | null) {
         setRomInfo(info);
         runningRef.current = true;
         setRunning(true);
-        writeStats(0, 0);
+        writeStats(0);
         fpsSamples.current = [];
         lastTs.current = 0;
         lastFrame.current = 0;
@@ -225,7 +224,7 @@ export function useEmulator(settings: AppSettings | null) {
         setRomInfo(null);
         runningRef.current = false;
         setRunning(false);
-        writeStats(0, 0);
+        writeStats(0);
         setMemory(null);
         setPlaybackError(null);
         audioPlayer.reset();
@@ -250,10 +249,8 @@ export function useEmulator(settings: AppSettings | null) {
       const frame = await api.pauseFrame();
       runningRef.current = false;
       setRunning(false);
-      if (frame !== null) {
-        lastFrame.current = frame;
-        writeStats(frame, 0);
-      }
+      if (frame !== null) lastFrame.current = frame;
+      writeStats(0);
       return;
     }
     const isRunning = await api.pause();
@@ -274,7 +271,7 @@ export function useEmulator(settings: AppSettings | null) {
 
   const doReset = async (): Promise<boolean> => {
     const ok = await api.reset();
-    if (ok) { audioPlayer.reset(); writeStats(0, 0); }
+    if (ok) { audioPlayer.reset(); writeStats(0); }
     return ok;
   };
 

@@ -177,6 +177,8 @@ export interface ToolApi {
   pause(): Promise<boolean>;
   /** 暂停并返回暂停那一刻的帧数（在途帧已落地），渲染层据此对齐界面帧数 */
   pauseFrame(): Promise<number | null>;
+  /** 读当前累计帧数（界面只显示 fps，这个接口给测试用） */
+  frameCount(): Promise<number>;
   setSpeed(v: number): Promise<number>;
   stepFrame(): Promise<number | null>;
   setAudio(enabled: boolean): Promise<boolean>;

@@ -208,7 +208,6 @@ export const strings = {
   'status.sramExported': { 'zh-CN': 'SRAM 已导出', 'en-US': 'SRAM exported' },
   'status.browse': { 'zh-CN': '浏览…', 'en-US': 'Browse…' },
   'status.virtualPad': { 'zh-CN': '虚拟手柄', 'en-US': 'Virtual Pad' },
-  'status.frame': { 'zh-CN': '帧', 'en-US': 'Frame' },
 } as const;
 
 export type StringKey = keyof typeof strings;

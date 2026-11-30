@@ -287,6 +287,8 @@ function registerIpc(): void {
   });
   ipcHandle('pause', async () => session.togglePause());
   ipcHandle('pause-frame', async () => session.pause());
+  /** 读主进程累计帧数：界面已不显示帧数，e2e 用它对账「暂停 / 单帧步进」 */
+  ipcHandle('frame-count', async () => session.currentFrameCount);
   ipcHandle('resume', async () => session.resume());
   ipcHandle('set-speed', async (_e, value: number) => {
     const speed = session.setSpeed(value);

@@ -31,7 +31,7 @@ const wait = ms => new Promise(r=>setTimeout(r,ms));
     for(let i=0;i<40;i++){await wait(300);if(await ev('!!window.__r'))break;}
     const openR=await ev('window.__r');
     await wait(1200);
-    const fc=await ev('Number(document.querySelector("[data-testid=frame-count]")?.textContent||0)');
+    const fc=await ev('window.api.frameCount()');
     console.log('打包版 ROM 加载:', openR&&openR.ok, openR?.error);
     console.log('打包版 帧渲染:', fc);
     ok=!!(openR&&openR.ok)&&fc>5;
