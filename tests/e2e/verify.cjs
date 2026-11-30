@@ -9,7 +9,7 @@
  *       更新状态、窗口控制、GB 游戏画面、按游戏隔离、退出时写出电池存档。
  * 以正常关闭应用结束；随后运行 resume.cjs 验证重启恢复。
  */
-const { spawn } = require('node:child_process');
+const { spawn, execFileSync } = require('node:child_process');
 const path = require('node:path');
 const http = require('node:http');
 const fs = require('node:fs');
@@ -35,6 +35,22 @@ function check(name, pass, detail) {
   console.log(`${pass ? 'PASS' : 'FAIL'}  ${name}${detail ? '  :: ' + detail : ''}`);
 }
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+
+/**
+ * 任务栏中心那一点归谁？Windows 的任务栏自己是置顶窗口，只把窗口铺满整屏是不够的，
+ * 所以全屏后必须由应用盖住这一点，退出全屏后再交还给 explorer。
+ */
+function probeTaskbarOwner() {
+  try {
+    const out = execFileSync('powershell', [
+      '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', path.join(__dirname, 'window-probe.ps1'),
+    ], { encoding: 'utf-8' });
+    const m = /owner=(\S+) pid=(\d+) topmost=(\w+)/.exec(out);
+    return m ? { owner: m[1], topmost: m[3] === 'True' } : null;
+  } catch {
+    return null;
+  }
+}
 const getJson = (url) => new Promise((res, rej) => {
   http.get(url, (r) => { let b = ''; r.on('data', (c) => { b += c; }); r.on('end', () => res(b)); }).on('error', rej);
 });
@@ -443,11 +459,17 @@ async function main() {
   // 窗口本身也要进系统级全屏，不能只靠 CSS 藏外壳（任务栏必须让开）
   await waitFor('窗口进入系统全屏', 'window.api.winSetFullscreen()', 4000);
   check('窗口进入系统级全屏', true);
+  await wait(300);
+  const barOwner = probeTaskbarOwner();
+  check('全屏时任务栏被画面盖住', barOwner !== null && barOwner.owner.toLowerCase() !== 'explorer', JSON.stringify(barOwner));
   await tapKey('Escape');
   await waitFor('Esc 退出全屏', '!document.querySelector(".app-root.immersive")', 4000);
   check('Esc 退出全屏', true);
   await waitFor('窗口退出系统全屏', 'window.api.winSetFullscreen().then((on) => !on)', 4000);
   check('Esc 后窗口退出系统级全屏', true);
+  await wait(500);
+  const barBack = probeTaskbarOwner();
+  check('退出全屏后任务栏交还给系统', barBack !== null && barBack.owner.toLowerCase() === 'explorer', JSON.stringify(barBack));
   const backBox = await ev(`(() => { const r = document.querySelector('#screen').getBoundingClientRect(); return Math.round(r.height); })()`);
   check('退出全屏后画面回到设置里的倍数', backBox === 320, String(backBox));
 

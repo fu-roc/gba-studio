@@ -61,13 +61,25 @@ function themeState(): ThemeState {
 function applyWindowFullScreen(on: boolean): Promise<boolean> {
   const target = win;
   if (!target || target.isDestroyed()) return Promise.resolve(false);
-  if (target.isFullScreen() === on) return Promise.resolve(on);
+  if (target.isFullScreen() === on) {
+    // 全屏状态已经对上了，但置顶可能被别处改过（比如用户在任务栏上点了别的窗口），这里校正一次
+    target.setAlwaysOnTop(on, 'screen-saver');
+    return Promise.resolve(on);
+  }
   return new Promise((resolve) => {
     const finish = (): void => {
       clearTimeout(timer);
       target.removeListener('enter-full-screen', finish);
       target.removeListener('leave-full-screen', finish);
-      resolve(target.isFullScreen());
+      // 注意：enter/leave-full-screen 是在状态翻转之前派发的，此刻 isFullScreen() 还是旧值，
+      // 所以状态只能用调用方传进来的 on，不能用 isFullScreen() 现查（否则置顶方向会反）。
+      target.setAlwaysOnTop(on, 'screen-saver');
+      resolve(on);
+      // 切换收尾时 Electron 还会重设一次窗口样式，把置顶补一次，不然任务栏会重新压上来
+      setTimeout(() => {
+        if (target.isDestroyed() || target.isFullScreen() !== on) return;
+        target.setAlwaysOnTop(on, 'screen-saver');
+      }, 150);
     };
     // 兜底：事件万一不来也不能一直挂着
     const timer = setTimeout(finish, 1500);
@@ -119,7 +131,10 @@ function createWindow(): void {
   win.on('hide', () => { void session?.flushBatteryNow(); });
   win.on('maximize', () => send('win-maximized', true));
   win.on('unmaximize', () => send('win-maximized', false));
-  // 系统级全屏状态回传：F11、Esc、菜单都能改它，界面要跟着收起或恢复外壳
+  // 系统级全屏状态回传：F11、Esc、菜单都能改它，界面要跟着收起或恢复外壳。
+  // 全屏期间必须置顶：Windows 的任务栏本身是 topmost 窗口，只调 setFullScreen 的话
+  // 窗口虽然铺满整屏，任务栏还是会压在画面最下面 48px 上；用 screen-saver 级别置顶盖住它，
+  // 退出全屏时立刻取消，否则会挡住用户的其他窗口。
   win.on('enter-full-screen', () => send('fullscreen-changed', true));
   win.on('leave-full-screen', () => send('fullscreen-changed', false));
   // 系统深浅色切换（或 themeSource 改动）时同步窗口底色并通知界面重绘
