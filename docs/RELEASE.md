@@ -15,16 +15,17 @@ git push origin v1.0.1
 ## 本地发布（CI 不可用时）
 
 ```bash
-npm run dist:nsis        # 安装版 → release/GBA Studio-1.0.0-x64.exe
-npm run dist:portable    # 便携版 → release/GBA Studio 1.0.0 Portable.exe
+npm run dist:nsis        # 安装版 → release/GBA-Studio-<版本>-x64.exe
+npm run dist:portable    # 便携版 → release/GBA-Studio-<版本>-Portable.exe
 ```
 
 打包完成后手工建 Release：
 
 ```bash
 gh release create v1.0.1 \
-  "release/GBA Studio-1.0.0-x64.exe" \
-  "release/GBA Studio 1.0.0 Portable.exe" \
+  "release/GBA-Studio-1.0.1-x64.exe" \
+  "release/GBA-Studio-1.0.1-Portable.exe" \
+  "release/GBA-Studio-1.0.1-x64.exe.blockmap" \
   "release/latest.yml" \
   --title "v1.0.1" --notes "变更说明"
 ```
