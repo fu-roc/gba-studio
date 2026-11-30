@@ -35,7 +35,7 @@ export function Rail({ active, onChange, advancedMode, status }: Props) {
         </button>
       ))}
       <div className="rail-spacer" />
-      <div className="rail-bottom"><div className={'rail-dot' + (status ? ' ' + status : '')} data-testid="rail-dot" /></div>
+      <div className="rail-bottom"><div className={'rail-dot' + (status === 'idle' ? '' : ' ' + status)} data-testid="rail-dot" /></div>
     </nav>
   );
 }

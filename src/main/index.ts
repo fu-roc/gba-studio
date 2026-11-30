@@ -13,6 +13,11 @@ import type {
 
 const APP_VERSION = app.getVersion();
 const ROM_EXT = new Set(['.gba', '.gb', '.gbc']);
+/** 递归扫描时跳过的目录名：这些目录里几乎不可能有 ROM，但可能有几万个子项 */
+const SKIP_DIRS = new Set([
+  'node_modules', 'AppData', 'Library', 'System', 'Windows', 'Program Files',
+  'Program Files (x86)', 'ProgramData', '$Recycle.Bin', 'System Volume Information',
+]);
 
 let win: BrowserWindow | null = null;
 let paths: PathService;
@@ -84,37 +89,69 @@ let romScanCache: { at: number; entries: RomEntry[] } | null = null;
 /** 单次扫描最多检查多少个目录项，避免主目录文件极多时卡住 */
 const ROM_SCAN_MAX_ENTRIES = 2000;
 
+/**
+ * 递归收集目录里的 ROM。depth 为剩余下潜层数：0 表示只看本层。
+ * 用共享 budget 控制总条目数，避免家目录里文件极多时卡住主进程。
+ */
+async function walkRoms(
+  dir: string,
+  depth: number,
+  budget: { left: number },
+  seen: Set<string>,
+  out: { dir: string; name: string }[],
+): Promise<void> {
+  if (budget.left <= 0) return;
+  let entries: import('node:fs').Dirent[];
+  try {
+    entries = await fs.readdir(dir, { withFileTypes: true });
+  } catch { return; /* 跳过不可访问目录 */ }
+  const subdirs: string[] = [];
+  for (const entry of entries) {
+    if (budget.left <= 0) return;
+    if (entry.isDirectory()) {
+      // 跳过隐藏目录和常见的大体量目录，避免把 node_modules 之类扫进来
+      if (depth > 0 && !entry.name.startsWith('.') && !SKIP_DIRS.has(entry.name)) {
+        subdirs.push(path.join(dir, entry.name));
+      }
+      continue;
+    }
+    if (!entry.isFile() || !ROM_EXT.has(path.extname(entry.name).toLowerCase())) continue;
+    const full = path.join(dir, entry.name);
+    if (seen.has(full)) continue;
+    seen.add(full);
+    out.push({ dir, name: entry.name });
+    budget.left -= 1;
+  }
+  for (const sub of subdirs) {
+    if (budget.left <= 0) return;
+    await walkRoms(sub, depth - 1, budget, seen, out);
+  }
+}
+
 /** 扫描 ROM：已玩过的目录 + 用户主目录（开发模式下再加项目根和工作区），结合收藏/最近游玩状态 */
 async function scanRoms(force = false): Promise<RomEntry[]> {
   if (!force && romScanCache && Date.now() - romScanCache.at < ROM_SCAN_TTL_MS) return romScanCache.entries;
 
-  const dirs = new Set<string>();
+  // 每个目录的递归深度：已玩过的目录可以更深（玩家通常按作品分类），主目录只下潜一层
+  const targets: { dir: string; depth: number }[] = [];
   const launch = await config.loadLaunchState();
-  for (const rom of launch.library) dirs.add(path.dirname(rom.path));
+  for (const rom of launch.library) targets.push({ dir: path.dirname(rom.path), depth: 4 });
   if (!app.isPackaged) {
     // __dirname 是 <项目根>/dist/main/main，上溯三级到项目根，再上一级是工作区
     const projectRoot = path.resolve(__dirname, '..', '..', '..');
-    dirs.add(projectRoot);
-    dirs.add(path.dirname(projectRoot));
+    targets.push({ dir: projectRoot, depth: 3 });
+    targets.push({ dir: path.dirname(projectRoot), depth: 2 });
   }
-  dirs.add(app.getPath('home'));
+  targets.push({ dir: app.getPath('home'), depth: 1 });
 
   // 库条目按路径建索引：原来每个文件都 linear search 一遍整份库
   const known = new Map(launch.library.map((r) => [r.path, r]));
   const seen = new Set<string>();
   const files: { dir: string; name: string }[] = [];
-  for (const dir of dirs) {
-    try {
-      const entries = await fs.readdir(dir, { withFileTypes: true });
-      for (const entry of entries) {
-        if (files.length >= ROM_SCAN_MAX_ENTRIES) break;
-        if (!entry.isFile() || !ROM_EXT.has(path.extname(entry.name).toLowerCase())) continue;
-        const full = path.join(dir, entry.name);
-        if (seen.has(full)) continue;
-        seen.add(full);
-        files.push({ dir, name: entry.name });
-      }
-    } catch { /* 跳过不可访问目录 */ }
+  const budget = { left: ROM_SCAN_MAX_ENTRIES };
+  for (const target of targets) {
+    if (budget.left <= 0) break;
+    await walkRoms(target.dir, target.depth, budget, seen, files);
   }
 
   // stat 并发执行：串行 await 在目录里文件多时是秒级等待
