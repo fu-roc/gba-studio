@@ -27,12 +27,16 @@ export function App() {
   const [loading, setLoading] = useState(false);
   const [showOnboarding, setShowOnboarding] = useState(false);
   const [refreshKey, setRefreshKey] = useState(0);
+  /** 当前是不是深色：由主进程给的系统偏好和设置里的主题模式共同决定 */
+  const [themeDark, setThemeDark] = useState(true);
+  /** 沉浸式全屏：藏掉标题栏 / 侧栏 / 状态栏 / 工具条，只留画面 */
+  const [immersive, setImmersive] = useState(false);
   const toastRef = useRef<ToastHandle>(null);
   const bootRef = useRef(false);
   /** 最近一次加载是否失败：emu-closed 可能先于 open 的返回值到达，用它决定状态栏文案 */
   const loadFailedRef = useRef(false);
 
-  const emu = useEmulator(settings);
+  const emu = useEmulator(settings, immersive);
 
   const lang = (settings?.language ?? 'zh-CN') as Lang;
   const t = useCallback((key: StringKey) => translate(key, lang), [lang]);
@@ -80,9 +84,12 @@ export function App() {
     bootRef.current = true;
     void (async () => {
       try {
-        const [s, info, launch] = await Promise.all([api.getSettings(), api.getAppInfo(), api.getLaunchState()]);
+        const [s, info, launch, theme] = await Promise.all([
+          api.getSettings(), api.getAppInfo(), api.getLaunchState(), api.getTheme(),
+        ]);
         setSettings(s);
         setVersion(info.version);
+        setThemeDark(theme.dark);
         if (!launch.onboardingDone) {
           setShowOnboarding(true);
         } else if (s.autoResume && launch.lastRomPath) {
@@ -107,9 +114,15 @@ export function App() {
       api.onEmuClosed(() => { resetInputState(); setIdleKey(loadFailedRef.current ? 'status.loadFail' : 'status.notLoaded'); }),
       api.onMenuOpen(() => void browse()),
       api.onNotice((p) => latest.current.toast(p.key)),  // key 都在 translations 里有编译期断言
+      api.onThemeChanged((state) => setThemeDark(state.dark)),
     ];
     return () => offs.forEach((off) => off());
   }, [browse]);
+
+  // 主题落到 <html data-theme> 上，CSS 变量整套跟着换，组件样式一行都不用改
+  useEffect(() => {
+    document.documentElement.dataset.theme = themeDark ? 'dark' : 'light';
+  }, [themeDark]);
 
   // 键盘输入。焦点在输入框 / 下拉框里时不拦截，否则金手指和调试页没法打字
   useEffect(() => {
@@ -123,6 +136,8 @@ export function App() {
     const releaseAll = (): void => { active.clear(); releaseSource('keyboard'); };
     const onDown = (e: KeyboardEvent) => {
       if (isTextTarget(e.target)) return;
+      // Esc 退出全屏：放在游戏按键之前，不参与键位映射
+      if (e.code === 'Escape') { setImmersive(false); return; }
       if (e.code === 'Space') { e.preventDefault(); if (!e.repeat) void latest.current.emu.togglePlay(); return; }
       if (e.code === 'KeyN') { e.preventDefault(); if (!e.repeat) void step(); return; }
       if ((e.ctrlKey || e.metaKey) && e.code === 'KeyR') { e.preventDefault(); if (!e.repeat) void reset(); return; }
@@ -157,6 +172,9 @@ export function App() {
       ...patch,
       keyMap: { ...(prev?.keyMap ?? DEFAULT_SETTINGS.keyMap), ...(patch.keyMap ?? {}) },
     }));
+    // 锁定亮 / 暗时先自己推一次：系统本来就是同一个明暗的话，
+    // 主进程改 themeSource 不会触发 updated 事件，光等事件会漏掉这一次
+    if (patch.theme !== undefined && patch.theme !== 'system') setThemeDark(patch.theme === 'dark');
     void api.setSettings(patch);
   }, []);
 
@@ -177,6 +195,8 @@ export function App() {
     screenshot: () => void api.screenshot().then((p) => { if (p) toast('status.savedShot', p.split(/[\\/]/).pop()); }),
     hold: (b: string) => holdButton(b, 'pad'),
     release: (b: string) => releaseButton(b, 'pad'),
+    immersive,
+    toggleImmersive: () => setImmersive((v) => !v),
   };
 
   // 状态栏：有游戏时跟着运行状态走，没游戏时显示最近一次的加载结果
@@ -196,7 +216,7 @@ export function App() {
 
   return (
     <I18nContext.Provider value={{ lang, t }}>
-      <div className="app-root">
+      <div className={'app-root' + (immersive ? ' immersive' : '')}>
         <TitleBar romInfo={emu.romInfo} version={version} />
         <div className="shell">
           <Rail active={active} onChange={setActive} advancedMode={settings.advancedMode} status={status} />

@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import type { RomInfo, FramePacket, AudioPacket, MemoryPacket, AppSettings, OpenResponse } from '../../shared/types';
 import { api } from './useApi';
+import { fitScale } from '../../shared/display';
 
 /** 同时排队的音频缓冲上限：超过就丢弃新块，避免长时间落后后堆积播放 */
 const MAX_QUEUED = 24;
@@ -110,7 +111,7 @@ const BASE_HEIGHT = 160;
 const UI_REFRESH_MS = 100;
 
 /** 仿真核心状态：帧、游戏信息、运行/速度/音频状态、内存监视 */
-export function useEmulator(settings: AppSettings | null) {
+export function useEmulator(settings: AppSettings | null, immersive = false) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const [romInfo, setRomInfo] = useState<RomInfo | null>(null);
   const [running, setRunning] = useState(false);
@@ -128,8 +129,13 @@ export function useEmulator(settings: AppSettings | null) {
   const imageRef = useRef<ImageData | null>(null);
   /** 画布当前的原始帧尺寸：GBA 是 240×160，GB/GBC 是 160×144 */
   const sizeRef = useRef({ width: BASE_WIDTH, height: BASE_HEIGHT });
-  const displayRef = useRef({ zoom: 2, smooth: false });
-  displayRef.current = { zoom: settings?.zoom ?? 2, smooth: settings?.filter === 'smooth' };
+  /** fit 为真时忽略设置里的倍数，按窗口大小把画面放到最大（全屏用） */
+  const displayRef = useRef({ zoom: 2, smooth: false, fit: false });
+  displayRef.current = {
+    zoom: settings?.zoom ?? 2,
+    smooth: settings?.filter === 'smooth',
+    fit: immersive,
+  };
   const fpsSamples = useRef<number[]>([]);
   const lastTs = useRef(0);
   const lastFrame = useRef(0);
@@ -154,12 +160,20 @@ export function useEmulator(settings: AppSettings | null) {
     const canvas = canvasRef.current;
     if (!canvas) return;
     const { width, height } = sizeRef.current;
-    const { zoom, smooth } = displayRef.current;
-    canvas.style.width = `${width * zoom}px`;
-    canvas.style.height = `${height * zoom}px`;
+    const { zoom, smooth, fit } = displayRef.current;
+    const scale = fit ? fitScale(width, height, window.innerWidth, window.innerHeight) : zoom;
+    canvas.style.width = `${width * scale}px`;
+    canvas.style.height = `${height * scale}px`;
     canvas.style.imageRendering = smooth ? 'auto' : 'pixelated';
   }, []);
-  useLayoutEffect(() => { applyDisplay(); }, [settings?.zoom, settings?.filter, applyDisplay]);
+  useLayoutEffect(() => { applyDisplay(); }, [settings?.zoom, settings?.filter, immersive, applyDisplay]);
+
+  // 全屏时画面跟着窗口走：进出全屏和拖窗口大小都要重算倍数
+  useEffect(() => {
+    if (!immersive) return;
+    window.addEventListener('resize', applyDisplay);
+    return () => window.removeEventListener('resize', applyDisplay);
+  }, [immersive, applyDisplay]);
 
   // 帧渲染
   useEffect(() => api.onFrame((f: FramePacket) => {
@@ -282,6 +296,6 @@ export function useEmulator(settings: AppSettings | null) {
 
   return {
     canvasRef, romInfo, running, speed, audioOn, statsRef, memory, playbackError,
-    openPath, togglePlay, doStep, toggleAudio, doReset, setSpeed,
+    openPath, togglePlay, doStep, toggleAudio, doReset, setSpeed, applyDisplay,
   };
 }

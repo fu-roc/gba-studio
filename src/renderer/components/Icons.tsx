@@ -25,3 +25,5 @@ export const IconVolume = ({ muted, ...p }: IconProps & { muted?: boolean }) => 
 export const IconReset = (p: IconProps) => <S {...p}><path d="M4 12a8 8 0 1 1 2.3 5.7M4 12V6m0 6h6"/></S>;
 export const IconChevron = ({ up, ...p }: IconProps & { up?: boolean }) => <S {...p}><path d={up ? 'm6 15 6-6 6 6' : 'm6 9 6 6 6-6'}/></S>;
 export const IconDownload = (p: IconProps) => <S {...p}><path d="M12 3v12m0 0 4-4m-4 4-4-4M4 19h16"/></S>;
+export const IconExpand = (p: IconProps) => <S {...p}><path d="M4 9V4h5M20 15v5h-5M15 4h5v5M9 20H4v-5"/></S>;
+export const IconShrink = (p: IconProps) => <S {...p}><path d="M9 4v5H4M15 20v-5h5M20 9h-5V4M4 15h5v5"/></S>;

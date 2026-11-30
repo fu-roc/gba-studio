@@ -1,4 +1,4 @@
-import { app, BrowserWindow, ipcMain, dialog, Menu } from 'electron';
+import { app, BrowserWindow, ipcMain, dialog, Menu, nativeTheme } from 'electron';
 import type { IpcMainInvokeEvent } from 'electron';
 import path from 'node:path';
 import fs from 'node:fs/promises';
@@ -8,7 +8,7 @@ import { ConfigService, sanitizeSettings } from './ConfigService.js';
 import { LogService } from './LogService.js';
 import { EmulatorSession } from './EmulatorSession.js';
 import type {
-  AppSettings, CheatInput, CheatPatch, LaunchState, OpenResponse, RomEntry, UpdateState,
+  AppSettings, CheatInput, CheatPatch, LaunchState, OpenResponse, RomEntry, ThemeState, UpdateState,
 } from '../shared/types.js';
 
 const APP_VERSION = app.getVersion();
@@ -41,6 +41,19 @@ function ui(zh: string, en: string): string {
   return settings.language === 'en-US' ? en : zh;
 }
 
+/**
+ * 主题模式写进 nativeTheme：跟随系统时由系统决定深浅色，手动时锁死。
+ * 主进程先改，窗口背景色和系统原生控件（滚动条、右键菜单）才会跟着一起变。
+ */
+function applyThemeMode(mode: AppSettings['theme']): void {
+  nativeTheme.themeSource = mode;
+}
+
+/** 界面需要的主题状态：用户选了什么 + 现在实际是深色还是浅色 */
+function themeState(): ThemeState {
+  return { mode: settings?.theme ?? 'system', dark: nativeTheme.shouldUseDarkColors };
+}
+
 /** 只有 NSIS 安装版带更新清单，便携版没有 */
 const updateYmlPath = (): string => path.join(process.resourcesPath, 'app-update.yml');
 
@@ -50,7 +63,9 @@ function createWindow(): void {
     height: 860,
     minWidth: 960,
     minHeight: 640,
-    backgroundColor: '#0c0e14',
+    // 窗口底色跟着主题走：深色用原来的 #0c0e14，浅色用 --bg 的浅色值，
+    // 否则启动瞬间和缩放窗口时会闪出一块深色
+    backgroundColor: nativeTheme.shouldUseDarkColors ? '#0c0e14' : '#f4f6fa',
     frame: false,
     show: false,
     webPreferences: {
@@ -81,6 +96,12 @@ function createWindow(): void {
   win.on('hide', () => { void session?.flushBatteryNow(); });
   win.on('maximize', () => send('win-maximized', true));
   win.on('unmaximize', () => send('win-maximized', false));
+  // 系统深浅色切换（或 themeSource 改动）时同步窗口底色并通知界面重绘
+  nativeTheme.on('updated', () => {
+    if (!win || win.isDestroyed()) return;
+    win.setBackgroundColor(nativeTheme.shouldUseDarkColors ? '#0c0e14' : '#f4f6fa');
+    send('theme-changed', themeState());
+  });
 }
 
 /** 扫描结果缓存：界面每次切到游戏面板都会请求，短时间内没必要重复遍历磁盘 */
@@ -400,12 +421,20 @@ function registerIpc(): void {
       keyMap: { ...settings.keyMap, ...(patch.keyMap ?? {}) },
     });
     await config.saveSettings(settings);
+    // 改主题要立刻作用到 nativeTheme：窗口底色、系统原生控件都跟着它走，
+    // 深浅色真的变了会触发 updated 事件，再经 theme-changed 通知界面
+    if (patch.theme !== undefined) applyThemeMode(settings.theme);
     if (patch.muted !== undefined) session.setAudio(!settings.muted);
     if (patch.speed !== undefined) session.setSpeed(settings.speed);
     send('settings-changed', settings);
     return settings;
   });
   ipcHandle('get-data-dir', async () => ({ path: paths.dataDir, portable: paths.portable }));
+
+  // ---------- 主题 ----------
+  // 界面拿不到系统深浅色偏好（沙箱里没有原生能力），只能问主进程；
+  // 之后的切换通过 theme-changed 事件推回去
+  ipcHandle('get-theme', async () => themeState());
 
   // ---------- 更新 ----------
   // 手动检查不受“启动时检查”开关影响
@@ -492,6 +521,8 @@ if (!gotTheLock) {
     log.init();
     config = new ConfigService(paths);
     settings = await config.loadSettings();
+    // 必须赶在创建窗口之前：窗口底色和 nativeTheme 的初值都依赖它
+    applyThemeMode(settings.theme);
     session = new EmulatorSession(paths, config, log, send, (msg) => {
       send('playback-error', msg);
     });

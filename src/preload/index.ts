@@ -23,6 +23,7 @@ const api: ToolApi = {
   onNotice: on('notice'),
   onWinMaximized: on('win-maximized'),
   onUpdateState: on('update-state'),
+  onThemeChanged: on('theme-changed'),
 
   openRom: () => ipcRenderer.invoke('open-rom'),
   openPath: (p: string) => ipcRenderer.invoke('open-path', p),
@@ -62,6 +63,7 @@ const api: ToolApi = {
   getSettings: () => ipcRenderer.invoke('get-settings'),
   setSettings: (patch) => ipcRenderer.invoke('set-settings', patch),
   getDataDir: () => ipcRenderer.invoke('get-data-dir'),
+  getTheme: () => ipcRenderer.invoke('get-theme'),
 
   checkUpdates: () => ipcRenderer.invoke('check-updates'),
   getAppInfo: () => ipcRenderer.invoke('get-app-info'),

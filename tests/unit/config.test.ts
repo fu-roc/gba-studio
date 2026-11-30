@@ -2,7 +2,7 @@ import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { ConfigService, sanitizeSettings, sanitizeLibrary } from '../../src/main/ConfigService';
+import { ConfigService, sanitizeSettings, sanitizeLibrary, sanitizeThemeMode } from '../../src/main/ConfigService';
 import { DEFAULT_SETTINGS } from '../../src/shared/types';
 
 describe('ConfigService', () => {
@@ -66,6 +66,18 @@ describe('ConfigService', () => {
     expect(loaded.keyMap).toEqual(DEFAULT_SETTINGS.keyMap);
     expect(sanitizeSettings({ keyMap: { KeyQ: 'L', KeyW: 7 } }).keyMap).toEqual({ ...DEFAULT_SETTINGS.keyMap, KeyQ: 'L' });
     expect(sanitizeSettings(undefined)).toEqual(DEFAULT_SETTINGS);
+  });
+
+  it('主题模式只认三个值，其余回落到跟随系统', () => {
+    expect(sanitizeThemeMode('light')).toBe('light');
+    expect(sanitizeThemeMode('dark')).toBe('dark');
+    expect(sanitizeThemeMode('system')).toBe('system');
+    expect(sanitizeThemeMode('sepia')).toBe('system');
+    expect(sanitizeThemeMode(undefined)).toBe('system');
+    // 默认必须是跟随系统：用户没选过主题时，界面应当跟 Windows 的深浅色一致
+    expect(DEFAULT_SETTINGS.theme).toBe('system');
+    expect(sanitizeSettings({ theme: 'dark' }).theme).toBe('dark');
+    expect(sanitizeSettings({ theme: 1 }).theme).toBe('system');
   });
 
   it('markPlayed 记录最近游玩并去重', async () => {

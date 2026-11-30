@@ -1,6 +1,6 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { useI18n } from '../i18n';
-import { IconPlay, IconPause, IconStep, IconCamera, IconVolume, IconReset, IconChevron } from './Icons';
+import { IconPlay, IconPause, IconStep, IconCamera, IconVolume, IconReset, IconChevron, IconExpand, IconShrink } from './Icons';
 import type { RomInfo } from '../../shared/types';
 
 export interface EmulatorView {
@@ -19,6 +19,9 @@ export interface EmulatorView {
   screenshot: () => void;
   hold: (b: string) => void;
   release: (b: string) => void;
+  /** 沉浸式全屏：藏起所有外壳，只留画面 */
+  immersive: boolean;
+  toggleImmersive: () => void;
 }
 
 const SPEEDS = [1, 2, 4, 8, 16];
@@ -34,11 +37,26 @@ export function Stage({ emu }: { emu: EmulatorView }) {
   const { t } = useI18n();
   const [padOpen, setPadOpen] = useState(false);
   const [held, setHeld] = useState<Set<string>>(new Set());
+  /** 全屏时那个退出按钮要不要亮着：进全屏亮 3 秒，之后鼠标一动再亮 3 秒 */
+  const [exitHint, setExitHint] = useState(false);
 
   // held 只是界面高亮；真正的按下 / 松开由 App 层的引用计数统一处理，
   // 这样虚拟手柄和键盘按住同一个键时不会互相顶掉。
   const press = (b: string) => { if (held.has(b)) return; setHeld((s) => new Set(s).add(b)); emu.hold(b); };
   const release = (b: string) => { setHeld((s) => { const n = new Set(s); n.delete(b); return n; }); emu.release(b); };
+
+  useEffect(() => {
+    if (!emu.immersive) { setExitHint(false); return; }
+    let timer = 0;
+    const reveal = (): void => {
+      setExitHint(true);
+      window.clearTimeout(timer);
+      timer = window.setTimeout(() => setExitHint(false), 3000);
+    };
+    reveal();
+    window.addEventListener('mousemove', reveal);
+    return () => { window.clearTimeout(timer); window.removeEventListener('mousemove', reveal); };
+  }, [emu.immersive]);
 
   const padProps = (b: string) => ({
     // 捕获指针是为了手指滑出按钮后仍能收到 pointerup；合成事件可能没有有效 pointerId，
@@ -56,7 +74,7 @@ export function Stage({ emu }: { emu: EmulatorView }) {
   });
 
   return (
-    <main className="stage">
+    <main className={'stage' + (emu.immersive ? ' immersive' : '')}>
       <div className="console">
         <div className="screen-bezel"><canvas id="screen" ref={emu.canvasRef} width="240" height="160" data-testid="screen" /></div>
         <div className="console-foot">
@@ -85,6 +103,11 @@ export function Stage({ emu }: { emu: EmulatorView }) {
         <button className="tbtn" id="tReset" onClick={emu.doReset} title={t('control.reset')} aria-label={t('control.reset')} data-testid="t-reset"><IconReset size={15} /></button>
         <div className="tsep" />
         <div className="stat-mini"><b data-testid="fps" ref={(el) => { emu.statsRef.current.fps = el; }}>—</b> fps</div>
+        <div className="tsep" />
+        <button className="tbtn" id="tFull" onClick={emu.toggleImmersive}
+          title={t(emu.immersive ? 'control.exitFullscreen' : 'control.fullscreen')}
+          aria-label={t(emu.immersive ? 'control.exitFullscreen' : 'control.fullscreen')}
+          data-testid="t-full"><IconExpand size={15} /></button>
       </div>
 
       <div className="pad-drawer">
@@ -115,6 +138,13 @@ export function Stage({ emu }: { emu: EmulatorView }) {
           </div>
         </div>
       </div>
+
+      {/* 全屏时工具条被藏起来了，留一个半透明的出口，不然只能靠 Esc 才出得来 */}
+      {emu.immersive && (
+        <button className={'immersive-exit' + (exitHint ? ' show' : '')} onClick={emu.toggleImmersive} data-testid="exit-fullscreen">
+          <IconShrink size={13} /> {t('control.exitFullscreen')}
+        </button>
+      )}
     </main>
   );
 }

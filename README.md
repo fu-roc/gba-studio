@@ -9,7 +9,8 @@
 ## 特性
 
 - **模拟核心**：基于 mGBA（业界公认的高精度 GBA 模拟器），60fps 实时运行
-- **画面**：GBA 主机风格外壳，1×–4× 缩放，像素化 / 平滑滤镜，2× PNG 截图
+- **画面**：GBA 主机风格外壳，1×–4× 缩放，像素化 / 平滑滤镜，2× PNG 截图，沉浸式全屏（Esc 退出）
+- **主题**：亮色 / 暗色两套配色，默认跟随系统深浅色，可在设置里手动锁定
 - **音频**：模拟核心 PCM 通过 AudioContext 播放，支持音量与静音
 - **控制**：键盘映射 + 屏幕虚拟手柄 + 标准 Gamepad API 物理手柄
 - **速度**：1× / 2× / 4× / 8× / 16× 快进，暂停与单帧步进
@@ -22,7 +23,7 @@
 ## 安装
 
 ### 便携版（推荐先试）
-1. 到 [Releases](https://github.com/fu-roc/gba-studio/releases) 下载 `GBA Studio 1.0.0 Portable.exe`
+1. 到 [Releases](https://github.com/fu-roc/gba-studio/releases) 下载 `GBA-Studio-1.0.1-Portable.exe`
 2. 放到任意目录，双击运行
 3. 首次运行会在 exe 旁生成 `data/` 目录
 

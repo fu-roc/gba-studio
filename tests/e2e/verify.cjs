@@ -146,6 +146,7 @@ const KEYS = {
   KeyN: { key: 'n', code: 'KeyN', vk: 78 },
   Backspace: { key: 'Backspace', code: 'Backspace', vk: 8 },
   KeyR: { key: 'r', code: 'KeyR', vk: 82 },
+  Escape: { key: 'Escape', code: 'Escape', vk: 27 },
 };
 const CTRL = 2;
 const sendKey = (type, def, { text, modifiers = 0 } = {}) => cmd('Input.dispatchKeyEvent', {
@@ -412,6 +413,38 @@ async function main() {
   await click('[data-testid=advanced-mode]');
   await wait(300);
   check('高级层开关生效', await ev('!!document.querySelector(".rail-item[data-panel=debug]")'));
+
+  // === 9b. 主题：亮色 / 暗色 / 跟随系统 ===
+  const pickTheme = (mode) => ev(`(() => { const sel = document.querySelector('[data-testid=theme]'); sel.value = '${mode}'; sel.dispatchEvent(new Event('change', { bubbles: true })); })()`);
+  await pickTheme('light');
+  await waitFor('切到亮色主题', `document.documentElement.dataset.theme === 'light'`, 4000);
+  check('亮色主题落到 html[data-theme]', true);
+  const lightBg = await ev('getComputedStyle(document.body).backgroundColor');
+  check('亮色主题把背景刷成浅色', lightBg === 'rgb(244, 246, 250)', lightBg);
+  const lightText = await ev('getComputedStyle(document.body).color');
+  check('亮色主题把正文刷成深色', lightText === 'rgb(28, 36, 50)', lightText);
+  await pickTheme('dark');
+  await waitFor('切到暗色主题', `document.documentElement.dataset.theme === 'dark'`, 4000);
+  check('暗色主题可手动锁定', (await ev('getComputedStyle(document.body).backgroundColor')) === 'rgb(12, 14, 20)');
+  await pickTheme('system');
+  await wait(400);
+  check('切回跟随系统后主题由系统决定', await ev('["light","dark"].includes(document.documentElement.dataset.theme)'));
+
+  // === 9c. 沉浸式全屏 ===
+  await click('[data-testid=t-full]');
+  await waitFor('进入全屏', '!!document.querySelector(".app-root.immersive")', 4000);
+  check('全屏隐藏标题栏与侧栏', await ev(`(() => {
+    const hidden = (sel) => { const el = document.querySelector(sel); return !el || getComputedStyle(el).display === 'none'; };
+    return hidden('.titlebar') && hidden('.rail') && hidden('.panel') && hidden('.statusbar') && hidden('.transport');
+  })()`));
+  const screenBox = await ev(`(() => { const r = document.querySelector('#screen').getBoundingClientRect(); return { w: r.width, h: r.height, iw: innerWidth, ih: innerHeight }; })()`);
+  check('全屏把画面放大到铺满窗口', screenBox.h > screenBox.ih * 0.6 && screenBox.w <= screenBox.iw && screenBox.h <= screenBox.ih, JSON.stringify(screenBox));
+  check('全屏留了退出按钮', await ev('!!document.querySelector("[data-testid=exit-fullscreen]")'));
+  await tapKey('Escape');
+  await waitFor('Esc 退出全屏', '!document.querySelector(".app-root.immersive")', 4000);
+  check('Esc 退出全屏', true);
+  const backBox = await ev(`(() => { const r = document.querySelector('#screen').getBoundingClientRect(); return Math.round(r.height); })()`);
+  check('退出全屏后画面回到设置里的倍数', backBox === 320, String(backBox));
 
   // === 10. 窗口控制 ===
   const maxBtn = 'document.querySelector("[data-testid=win-max]")';

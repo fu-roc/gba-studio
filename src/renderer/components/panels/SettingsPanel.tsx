@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { useI18n, type Lang } from '../../i18n';
 import { api } from '../../hooks/useApi';
-import type { AppSettings, UpdateState } from '../../../shared/types';
+import type { AppSettings, ThemeMode, UpdateState } from '../../../shared/types';
 import { IconDownload } from '../Icons';
 
 interface Props {
@@ -44,6 +44,15 @@ export function SettingsPanel({ settings, onSettings }: Props) {
           <select value={settings.language} onChange={(e) => onSettings({ language: e.target.value as Lang })} data-testid="language">
             <option value="zh-CN">简体中文</option>
             <option value="en-US">English</option>
+          </select>
+        </div>
+
+        <div className="group">
+          <div className="group-title">{t('settings.theme')}</div>
+          <select value={settings.theme} onChange={(e) => onSettings({ theme: e.target.value as ThemeMode })} data-testid="theme">
+            <option value="system">{t('settings.themeSystem')}</option>
+            <option value="light">{t('settings.themeLight')}</option>
+            <option value="dark">{t('settings.themeDark')}</option>
           </select>
         </div>
 

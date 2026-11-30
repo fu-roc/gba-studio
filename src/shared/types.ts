@@ -87,6 +87,15 @@ export interface CheatRule {
 export type CheatInput = Omit<CheatRule, 'id'> & { id?: number };
 export type CheatPatch = Partial<Omit<CheatRule, 'id'>>;
 
+/** 主题模式：system 跟随系统深浅色，light / dark 手动锁死 */
+export type ThemeMode = 'system' | 'light' | 'dark';
+
+/** 当前生效的主题：mode 是用户的选择，dark 是解析出来的实际外观 */
+export interface ThemeState {
+  mode: ThemeMode;
+  dark: boolean;
+}
+
 /** 用户设置（持久化） */
 export interface AppSettings {
   language: 'zh-CN' | 'en-US';
@@ -95,6 +104,7 @@ export interface AppSettings {
   speed: number;
   zoom: number;
   filter: 'pixelated' | 'smooth';
+  theme: ThemeMode;
   advancedMode: boolean;
   autoResume: boolean;
   checkUpdates: boolean;
@@ -109,6 +119,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   speed: 1,
   zoom: 2,
   filter: 'pixelated',
+  theme: 'system',
   advancedMode: false,
   autoResume: true,
   checkUpdates: true,
@@ -213,6 +224,10 @@ export interface ToolApi {
   // 更新与日志
   checkUpdates(): Promise<UpdateState>;
   getAppInfo(): Promise<{ version: string; name: string }>;
+
+  // 主题
+  getTheme(): Promise<ThemeState>;
+  onThemeChanged(cb: (state: ThemeState) => void): () => void;
 
   // 窗口
   winMin(): void;

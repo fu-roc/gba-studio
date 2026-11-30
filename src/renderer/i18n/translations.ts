@@ -151,6 +151,10 @@ export const strings = {
   'settings.title': { 'zh-CN': '设置', 'en-US': 'Settings' },
   'settings.subtitle': { 'zh-CN': '语言、更新与高级选项', 'en-US': 'Language, updates and advanced options' },
   'settings.language': { 'zh-CN': '界面语言', 'en-US': 'Interface Language' },
+  'settings.theme': { 'zh-CN': '主题', 'en-US': 'Theme' },
+  'settings.themeSystem': { 'zh-CN': '跟随系统', 'en-US': 'Follow system' },
+  'settings.themeLight': { 'zh-CN': '亮色', 'en-US': 'Light' },
+  'settings.themeDark': { 'zh-CN': '暗色', 'en-US': 'Dark' },
   'settings.general': { 'zh-CN': '常规', 'en-US': 'General' },
   'settings.autoResume': { 'zh-CN': '启动时恢复上次游戏', 'en-US': 'Resume last game on startup' },
   'settings.checkUpdates': { 'zh-CN': '启动时检查更新', 'en-US': 'Check for updates on startup' },
@@ -208,6 +212,10 @@ export const strings = {
   'status.sramExported': { 'zh-CN': 'SRAM 已导出', 'en-US': 'SRAM exported' },
   'status.browse': { 'zh-CN': '浏览…', 'en-US': 'Browse…' },
   'status.virtualPad': { 'zh-CN': '虚拟手柄', 'en-US': 'Virtual Pad' },
+
+  // 全屏
+  'control.fullscreen': { 'zh-CN': '全屏', 'en-US': 'Fullscreen' },
+  'control.exitFullscreen': { 'zh-CN': '退出全屏', 'en-US': 'Exit fullscreen' },
 } as const;
 
 export type StringKey = keyof typeof strings;

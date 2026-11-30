@@ -1,9 +1,14 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
-import type { AppSettings, LaunchState, LibraryRom, CheatRule } from '../shared/types.js';
+import type { AppSettings, LaunchState, LibraryRom, CheatRule, ThemeMode } from '../shared/types.js';
 import { DEFAULT_SETTINGS } from '../shared/types.js';
 import { normalizeRomPath } from './paths.js';
 import type { PathService } from './paths.js';
+
+/** 主题模式：只有这三个值合法，其余（含旧配置里没有这个字段）一律回退到跟随系统 */
+export const sanitizeThemeMode = (value: unknown): ThemeMode => (
+  value === 'light' || value === 'dark' ? value : 'system'
+);
 
 const clamp = (value: unknown, fallback: number, min: number, max: number): number => {
   const n = Number(value);
@@ -27,6 +32,7 @@ export function sanitizeSettings(raw: unknown): AppSettings {
     speed: Math.round(clamp(src.speed, DEFAULT_SETTINGS.speed, 1, 16)),
     zoom: Math.round(clamp(src.zoom, DEFAULT_SETTINGS.zoom, 1, 4)),
     filter: src.filter === 'smooth' ? 'smooth' : 'pixelated',
+    theme: sanitizeThemeMode(src.theme),
     advancedMode: bool(src.advancedMode, DEFAULT_SETTINGS.advancedMode),
     autoResume: bool(src.autoResume, DEFAULT_SETTINGS.autoResume),
     checkUpdates: bool(src.checkUpdates, DEFAULT_SETTINGS.checkUpdates),
