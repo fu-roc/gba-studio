@@ -1,0 +1,37 @@
+# 依赖
+node_modules/
+
+# 构建产物
+dist/
+release/
+release2/
+out/
+
+# 日志与临时文件
+*.log
+npm-debug.log*
+*.tmp
+
+# 游戏本体与存档（不要提交 ROM / 存档）
+*.gba
+*.gb
+*.gbc
+*.sav
+*.ss0
+*.ss1
+*.state
+
+# 编辑器 / 系统
+.vscode/*
+!.vscode/extensions.json
+.idea/
+.DS_Store
+Thumbs.db
+
+# 便携模式运行时数据
+data/
+portable
+
+# 评审 / 调试留下的临时目录
+tmp-review/
+legacy-saves/

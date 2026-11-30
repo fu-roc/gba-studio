@@ -1,0 +1,33 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#5b8cff"/>
+      <stop offset="1" stop-color="#7c5cff"/>
+    </linearGradient>
+    <radialGradient id="glow" cx="0.5" cy="0.4" r="0.6">
+      <stop offset="0" stop-color="#ffffff" stop-opacity="0.25"/>
+      <stop offset="1" stop-color="#ffffff" stop-opacity="0"/>
+    </radialGradient>
+  </defs>
+  <rect width="512" height="512" rx="112" fill="url(#bg)"/>
+  <rect width="512" height="512" rx="112" fill="url(#glow)"/>
+  <!-- GBA 主机轮廓 -->
+  <g transform="translate(256 268)">
+    <rect x="-160" y="-78" width="320" height="176" rx="26" fill="#12141d" stroke="#ffffff" stroke-opacity="0.18" stroke-width="6"/>
+    <rect x="-118" y="-58" width="236" height="132" rx="10" fill="#05060a"/>
+    <!-- 屏幕内容 -->
+    <rect x="-104" y="-46" width="208" height="108" rx="4" fill="#0e1a2e"/>
+    <circle cx="-52" cy="4" r="12" fill="#5b8cff"/>
+    <circle cx="0" cy="4" r="12" fill="#7c5cff"/>
+    <circle cx="52" cy="4" r="12" fill="#3fb950"/>
+    <!-- 方向键 -->
+    <g fill="#2b3040">
+      <rect x="-146" y="34" width="20" height="20" rx="3"/>
+      <rect x="-126" y="14" width="20" height="20" rx="3"/>
+      <rect x="-106" y="34" width="20" height="20" rx="3"/>
+    </g>
+    <!-- A/B 按钮 -->
+    <circle cx="120" cy="54" r="14" fill="#f85149"/>
+    <circle cx="146" cy="30" r="14" fill="#f85149"/>
+  </g>
+</svg>

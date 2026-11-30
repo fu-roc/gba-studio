@@ -1,0 +1,223 @@
+/** 模拟器加载后回传给渲染层的游戏元信息 */
+export interface RomInfo {
+  title: string;
+  platform: string;
+  model: string;
+  gameCode: string;
+  romSize: number;
+  width: number;
+  height: number;
+  romPath: string;
+  savPath: string;
+}
+
+export interface OpenResult extends RomInfo {
+  ok: true;
+}
+export interface ErrorResult {
+  ok: false;
+  error: string;
+}
+export type OpenResponse = OpenResult | ErrorResult | null;
+
+/** 扫描到的 ROM 条目 */
+export interface RomEntry {
+  name: string;
+  path: string;
+  size: number;
+  mtime: number;
+  /** 是否收藏 */
+  favorite: boolean;
+  /** 上次游玩时间 */
+  lastPlayed: number;
+}
+
+/** 每帧画面数据 */
+export interface FramePacket {
+  buffer: Uint8Array;
+  width: number;
+  height: number;
+  strideBytes: number;
+  frameIndex: number;
+  frameCounter: number;
+}
+
+/** 音频块（Int16 立体声 PCM） */
+export interface AudioPacket {
+  buffer: Uint8Array;
+  sampleRate: number;
+  sampleFrames: number;
+  frameIndex: number;
+  pts: number;
+}
+
+/** 内存监视值 */
+export interface MemoryReads {
+  playerX: number | null;
+  playerY: number | null;
+  mapId: number | null;
+  battleStatus: number | null;
+}
+export interface MemoryPacket {
+  gameCode: string;
+  reads: MemoryReads;
+  /** 当前游戏是否有内存监视地址配置；false 时 reads 全为 null */
+  supported: boolean;
+  frameCounter: number;
+}
+
+/** 即时存档槽信息 */
+export interface SlotInfo {
+  slot: number;
+  size: number;
+  mtime: number;
+}
+
+/** 金手指规则。地址只对特定游戏有意义，所以每条规则归属一个游戏（按 gameCode） */
+export type CheatWidth = 8 | 16 | 32;
+export interface CheatRule {
+  id: number;
+  label: string;
+  address: number;
+  width: CheatWidth;
+  value: number;
+  enabled: boolean;
+  gameCode?: string;
+}
+export type CheatInput = Omit<CheatRule, 'id'> & { id?: number };
+export type CheatPatch = Partial<Omit<CheatRule, 'id'>>;
+
+/** 用户设置（持久化） */
+export interface AppSettings {
+  language: 'zh-CN' | 'en-US';
+  volume: number;
+  muted: boolean;
+  speed: number;
+  zoom: number;
+  filter: 'pixelated' | 'smooth';
+  advancedMode: boolean;
+  autoResume: boolean;
+  checkUpdates: boolean;
+  gamepadEnabled: boolean;
+  keyMap: Record<string, string>;
+}
+
+export const DEFAULT_SETTINGS: AppSettings = {
+  language: 'zh-CN',
+  volume: 0.7,
+  muted: false,
+  speed: 1,
+  zoom: 2,
+  filter: 'pixelated',
+  advancedMode: false,
+  autoResume: true,
+  checkUpdates: true,
+  gamepadEnabled: true,
+  keyMap: {
+    ArrowUp: 'UP', ArrowDown: 'DOWN', ArrowLeft: 'LEFT', ArrowRight: 'RIGHT',
+    KeyZ: 'A', KeyX: 'B', KeyA: 'L', KeyS: 'R', Enter: 'START', Backspace: 'SELECT',
+  },
+};
+
+/** ROM 库条目（含收藏/最近游玩） */
+export interface LibraryRom {
+  path: string;
+  name: string;
+  favorite: boolean;
+  lastPlayed: number;
+  seenAt: number;
+}
+
+/** 启动状态 */
+export interface LaunchState {
+  onboardingDone: boolean;
+  lastRomPath: string | null;
+  library: LibraryRom[];
+}
+
+/** 更新状态。unavailable：当前构建不支持自更新（便携版没有更新清单，开发版未打包） */
+export interface UpdateState {
+  status: 'idle' | 'checking' | 'available' | 'not-available' | 'downloading' | 'downloaded' | 'error' | 'unavailable';
+  version?: string;
+  percent?: number;
+  error?: string;
+}
+
+/** 主进程主动发给界面的提示；取值是渲染层 i18n 的 key */
+export type NoticeKey = 'save.batteryImported' | 'save.batteryCorrupt' | 'save.writeFail';
+
+/** 渲染层通过 preload 暴露的 API */
+export interface ToolApi {
+  // 事件订阅
+  onFrame(cb: (p: FramePacket) => void): () => void;
+  onAudio(cb: (p: AudioPacket) => void): () => void;
+  onMemory(cb: (p: MemoryPacket) => void): () => void;
+  onRomOpened(cb: (p: RomInfo) => void): () => void;
+  onEmuClosed(cb: (p: null) => void): () => void;
+  onSpeed(cb: (p: { speed: number }) => void): () => void;
+  onAudioState(cb: (p: { enabled: boolean }) => void): () => void;
+  onPlaybackError(cb: (p: string) => void): () => void;
+  onMenuOpen(cb: (p: unknown) => void): () => void;
+  onNotice(cb: (p: { key: NoticeKey }) => void): () => void;
+  onWinMaximized(cb: (p: boolean) => void): () => void;
+  onUpdateState(cb: (p: UpdateState) => void): () => void;
+
+  // ROM 控制
+  openRom(): Promise<OpenResponse>;
+  openPath(p: string): Promise<OpenResponse>;
+  listRoms(): Promise<RomEntry[]>;
+  setFavorite(p: string, favorite: boolean): Promise<boolean>;
+  getLaunchState(): Promise<LaunchState>;
+  setOnboardingDone(): Promise<boolean>;
+
+  // 仿真控制
+  hold(buttons: string[]): Promise<void>;
+  release(buttons: string[]): Promise<void>;
+  press(button: string, frames?: number): Promise<void>;
+  pause(): Promise<boolean>;
+  setSpeed(v: number): Promise<number>;
+  stepFrame(): Promise<number | null>;
+  setAudio(enabled: boolean): Promise<boolean>;
+  reset(): Promise<boolean>;
+  screenshot(): Promise<string | null>;
+
+  // 存档
+  saveState(slot: number): Promise<boolean>;
+  loadState(slot: number): Promise<boolean>;
+  listStates(): Promise<SlotInfo[]>;
+  exportState(slot: number): Promise<boolean>;
+  importState(slot: number): Promise<boolean>;
+  exportSram(): Promise<string | null>;
+  /** 弹原生保存对话框把 SRAM 写成 .sav；取消或未加载时返回 false */
+  saveSram(): Promise<boolean>;
+
+  // 调试（高级层）
+  readMemory(address: number): Promise<number | null>;
+  writeMemory(address: number, value: number): Promise<boolean>;
+
+  // 金手指
+  listCheats(): Promise<CheatRule[]>;
+  addCheat(cheat: CheatInput): Promise<CheatRule>;
+  updateCheat(id: number, patch: CheatPatch): Promise<CheatRule | null>;
+  removeCheat(id: number): Promise<boolean>;
+
+  // 设置
+  getSettings(): Promise<AppSettings>;
+  setSettings(patch: Partial<AppSettings>): Promise<AppSettings>;
+  getDataDir(): Promise<{ path: string; portable: boolean }>;
+
+  // 更新与日志
+  checkUpdates(): Promise<UpdateState>;
+  getAppInfo(): Promise<{ version: string; name: string }>;
+
+  // 窗口
+  winMin(): void;
+  winMax(): void;
+  winClose(): void;
+}
+
+declare global {
+  interface Window {
+    api: ToolApi;
+  }
+}

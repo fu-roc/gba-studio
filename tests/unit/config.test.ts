@@ -1,0 +1,131 @@
+import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import { ConfigService, sanitizeSettings, sanitizeLibrary } from '../../src/main/ConfigService';
+import { DEFAULT_SETTINGS } from '../../src/shared/types';
+
+describe('ConfigService', () => {
+  let tmpDir: string;
+  let config: ConfigService;
+
+  const fakePaths = {
+    settingsFile: '',
+    launchFile: '',
+    cheatsFile: '',
+  } as any;
+
+  beforeEach(async () => {
+    tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'gba-studio-test-'));
+    fakePaths.settingsFile = path.join(tmpDir, 'settings.json');
+    fakePaths.launchFile = path.join(tmpDir, 'launch.json');
+    fakePaths.cheatsFile = path.join(tmpDir, 'cheats.json');
+    config = new ConfigService(fakePaths);
+  });
+
+  afterEach(async () => { await fs.rm(tmpDir, { recursive: true, force: true }); });
+
+  it('无配置时返回默认设置', async () => {
+    const settings = await config.loadSettings();
+    expect(settings.language).toBe(DEFAULT_SETTINGS.language);
+    expect(settings.speed).toBe(1);
+    expect(settings.keyMap.KeyZ).toBe('A');
+  });
+
+  it('设置持久化后可重新读取', async () => {
+    await config.saveSettings({ ...DEFAULT_SETTINGS, language: 'en-US', speed: 4, zoom: 3 });
+    const loaded = await config.loadSettings();
+    expect(loaded.language).toBe('en-US');
+    expect(loaded.speed).toBe(4);
+    expect(loaded.zoom).toBe(3);
+  });
+
+  it('新增字段与默认值合并（向后兼容）', async () => {
+    await fs.writeFile(fakePaths.settingsFile, JSON.stringify({ language: 'en-US' }));
+    const loaded = await config.loadSettings();
+    expect(loaded.language).toBe('en-US');
+    expect(loaded.volume).toBe(DEFAULT_SETTINGS.volume);
+    expect(loaded.keyMap.KeyX).toBe('B');
+  });
+
+  it('损坏的配置文件回退到默认', async () => {
+    await fs.writeFile(fakePaths.settingsFile, 'not json');
+    expect(await config.loadSettings()).toEqual(DEFAULT_SETTINGS);
+    await fs.writeFile(fakePaths.settingsFile, '[1, 2, 3]');
+    expect(await config.loadSettings()).toEqual(DEFAULT_SETTINGS);
+  });
+
+  it('手改出界的设置值被收敛到合法范围', () => {
+    const loaded = sanitizeSettings({ language: 'fr', volume: -1, speed: 2.6, zoom: 9, filter: 'nope', muted: 'yes', keyMap: null });
+    expect(loaded.language).toBe('zh-CN');
+    expect(loaded.volume).toBe(0);
+    expect(loaded.speed).toBe(3);
+    expect(loaded.zoom).toBe(4);
+    expect(loaded.filter).toBe('pixelated');
+    expect(loaded.muted).toBe(DEFAULT_SETTINGS.muted);
+    expect(loaded.keyMap).toEqual(DEFAULT_SETTINGS.keyMap);
+    expect(sanitizeSettings({ keyMap: { KeyQ: 'L', KeyW: 7 } }).keyMap).toEqual({ ...DEFAULT_SETTINGS.keyMap, KeyQ: 'L' });
+    expect(sanitizeSettings(undefined)).toEqual(DEFAULT_SETTINGS);
+  });
+
+  it('markPlayed 记录最近游玩并去重', async () => {
+    await config.markPlayed('C:\\roms\\a.gba', 'Game A');
+    await config.markPlayed('C:\\roms\\a.gba', 'Game A');
+    await config.markPlayed('C:\\roms\\b.gba', 'Game B');
+    const state = await config.loadLaunchState();
+    expect(state.library.length).toBe(2);
+    expect(state.lastRomPath).toBe('C:\\roms\\b.gba');
+    expect(state.onboardingDone).toBe(true);
+  });
+
+  it('同一路径的不同写法算同一个 ROM，收藏能对应上', async () => {
+    await config.markPlayed('C:/roms/a.gba', 'a.gba');
+    const state = await config.loadLaunchState();
+    expect(state.library.length).toBe(1);
+    expect(state.lastRomPath).toBe(path.resolve('C:\\roms\\a.gba'));
+    await config.setFavorite('C:\\roms\\..\\roms\\a.gba', true);
+    const after = await config.loadLaunchState();
+    expect(after.library.length).toBe(1);
+    expect(after.library[0].favorite).toBe(true);
+  });
+
+  it('读取时合并旧数据里重复的库条目', () => {
+    const merged = sanitizeLibrary([
+      { path: 'C:/roms/a.gba', name: 'POKEMON EMER', lastPlayed: 10, seenAt: 10, favorite: true },
+      { path: 'C:\\roms\\a.gba', name: 'a.gba', lastPlayed: 20, seenAt: 5, favorite: false },
+      { path: 'C:\\roms\\b.gba', name: 'b.gba', lastPlayed: 30, seenAt: 30, favorite: false },
+      { path: 42 }, null, { name: '没有路径' },
+    ]);
+    expect(merged.length).toBe(2);
+    expect(merged[0]).toEqual({ path: path.resolve('C:\\roms\\a.gba'), name: 'a.gba', lastPlayed: 20, seenAt: 5, favorite: true });
+    expect(sanitizeLibrary('nope')).toEqual([]);
+  });
+
+  it('setFavorite 可收藏尚未在库中的 ROM', async () => {
+    await config.setFavorite('C:\\roms\\c.gba', true);
+    const state = await config.loadLaunchState();
+    const entry = state.library.find((r) => r.path === 'C:\\roms\\c.gba');
+    expect(entry?.favorite).toBe(true);
+  });
+
+  it('金手指规则持久化，并保留所属游戏', async () => {
+    await config.saveCheats([{ id: 1, label: '测试', address: 0x02002518, width: 32, value: 999, enabled: true, gameCode: 'BPEE' }]);
+    const cheats = await config.loadCheats();
+    expect(cheats.length).toBe(1);
+    expect(cheats[0].label).toBe('测试');
+    expect(cheats[0].value).toBe(999);
+    expect(cheats[0].gameCode).toBe('BPEE');
+  });
+
+  it('损坏的金手指条目被忽略', async () => {
+    await fs.writeFile(fakePaths.cheatsFile, JSON.stringify([
+      null, { id: 'x' }, { id: 2, label: 'ok', address: 0x02000000, width: 8, value: 1, enabled: false },
+      { id: 3, label: 'bad width', address: 0x02000000, width: 12, value: 1, enabled: false },
+      { id: 4, label: 'no value', address: 0x02000000, width: 8, enabled: false },
+    ]));
+    const cheats = await config.loadCheats();
+    expect(cheats.map((c) => c.id)).toEqual([2]);
+    await fs.writeFile(fakePaths.cheatsFile, '{not json');
+    expect(await config.loadCheats()).toEqual([]);
+  });
+});

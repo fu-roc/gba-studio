@@ -1,0 +1,113 @@
+{
+  "name": "gba-studio",
+  "productName": "GBA Studio",
+  "version": "1.0.0",
+  "description": "A polished GBA/GB/GBC emulator desktop app with React UI",
+  "license": "MIT",
+  "private": false,
+  "author": "GBA Studio contributors",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/gba-studio/gba-studio.git"
+  },
+  "main": "dist/main/main/index.js",
+  "scripts": {
+    "dev": "npm run build:renderer && npm run build:main && electron .",
+    "dev:hot": "npm run build:main && node build/dev.cjs",
+    "build:main": "tsc -p tsconfig.main.json",
+    "build:renderer": "vite build",
+    "build": "npm run build:main && npm run build:renderer",
+    "rebuild": "npm run build",
+    "start": "node launch.cjs",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "typecheck": "tsc -p tsconfig.main.json --noEmit && tsc -p tsconfig.renderer.json --noEmit",
+    "lint": "eslint src tests/unit",
+    "format": "prettier --write \"src/**/*.{ts,tsx,css}\" \"tests/**/*.ts\"",
+    "verify": "node tests/e2e/verify.cjs && node tests/e2e/resume.cjs",
+    "dist": "npm run build && electron-builder",
+    "dist:portable": "npm run build && electron-builder --win portable",
+    "dist:nsis": "npm run build && electron-builder --win nsis",
+    "repack:asar": "node build/repack-asar.cjs"
+  },
+  "dependencies": {
+    "electron-updater": "^6.3.9",
+    "node-mgba": "^0.3.2"
+  },
+  "devDependencies": {
+    "@electron/asar": "^3.4.1",
+    "@types/node": "^22.10.0",
+    "@types/react": "^18.3.12",
+    "@types/react-dom": "^18.3.1",
+    "@vitejs/plugin-react": "^4.3.4",
+    "electron": "^38.8.6",
+    "react": "^18.3.1",
+    "react-dom": "^18.3.1",
+    "electron-builder": "^25.1.8",
+    "typescript": "^5.7.2",
+    "vite": "^6.0.5",
+    "vitest": "^2.1.8",
+    "ws": "^8.18.0",
+    "@eslint/js": "^9.17.0",
+    "eslint": "^9.17.0",
+    "eslint-plugin-react-hooks": "^5.1.0",
+    "prettier": "^3.4.2",
+    "typescript-eslint": "^8.18.0"
+  },
+  "build": {
+    "appId": "com.gbastudio.app",
+    "productName": "GBA Studio",
+    "copyright": "Copyright © 2026 GBA Studio contributors",
+    "directories": {
+      "output": "release",
+      "buildResources": "build"
+    },
+    "files": [
+      "dist/**/*",
+      "package.json"
+    ],
+    "asar": false,
+    "asarUnpack": [
+      "node_modules/node-mgba/native/**/*",
+      "node_modules/@koromix/koffi-win32-x64/**/*",
+      "node_modules/koffi/build/**/*",
+      "node_modules/@img/sharp-win32-x64/**/*"
+    ],
+    "win": {
+      "target": [
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        },
+        {
+          "target": "portable",
+          "arch": [
+            "x64"
+          ]
+        }
+      ],
+      "icon": "build/icon.ico",
+      "artifactName": "${productName}-${version}-${arch}.${ext}"
+    },
+    "nsis": {
+      "oneClick": false,
+      "perMachine": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "GBA Studio"
+    },
+    "portable": {
+      "artifactName": "${productName}-${version}-Portable.${ext}"
+    },
+    "publish": [
+      {
+        "provider": "github",
+        "owner": "gba-studio",
+        "repo": "gba-studio"
+      }
+    ]
+  }
+}
