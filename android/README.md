@@ -26,7 +26,9 @@ android/
         session/                  InputMask, NativeBridge (JNI), SessionController
         ui/library/               library screen + view model
         ui/game/                  game screen, SurfaceView host, touch pad, menu
+        ui/settings/              language switch
         ui/theme/                 Compose theme
+        LocaleManager.kt          persisted language override, wraps the base context
       cpp/
         CMakeLists.txt            builds mGBA + Oboe + libgbastudio.so
         core/gba_core.{h,cpp}     emulation thread, mAVStream, savedata access
