@@ -215,13 +215,22 @@ fun LibraryScreen(
         )
     }
 
-    val failureText = state.importFailure?.let { failureMessage(it) }
+    val failure = state.importFailure
+    val dialogText = failure?.let { failureMessage(it) }
         ?: state.message?.let { messageText(it) }
-    if (failureText != null) {
+    if (dialogText != null) {
         AlertDialog(
             onDismissRequest = onDismissMessage,
-            title = { Text(stringResource(R.string.import_failed_title)) },
-            text = { Text(failureText) },
+            // "Import failed" over "Game imported." reads as a contradiction; the
+            // title only claims a failure when there actually was one.
+            title = {
+                Text(
+                    stringResource(
+                        if (failure != null) R.string.import_failed_title else R.string.import_title,
+                    ),
+                )
+            },
+            text = { Text(dialogText) },
             confirmButton = {
                 TextButton(onClick = onDismissMessage) { Text(stringResource(R.string.action_ok)) }
             },

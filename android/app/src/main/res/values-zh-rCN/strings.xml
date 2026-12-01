@@ -23,6 +23,7 @@
     <string name="import_error_unreadable">无法读取该文件。</string>
     <string name="import_already_present">该游戏已在游戏库中。</string>
     <string name="import_done">导入完成。</string>
+    <string name="import_title">导入</string>
 
     <string name="action_delete">删除</string>
     <string name="action_cancel">取消</string>

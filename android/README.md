@@ -81,13 +81,21 @@ palette, because a game picture should never sit on white.
   Continue card, a generated cover per ROM. Covers are deterministic art: the
   ROM SHA-256 seeds a hue pair and one of four motifs, so a game keeps its look
   between launches without shipping any artwork.
-- **Game** — the picture fills the container at its own aspect ratio, drawn on a
-  rounded bezel with a soft radial glow behind it. Controls float over the picture
+- **Game** — the picture keeps its 3:2 ratio, drawn on a rounded bezel with a
+  soft radial glow behind it, and it is centred in whatever band the pads leave
+  free rather than pushed against one edge. Controls float over the picture
   instead of sitting in a deck, so the layout follows two thumbs rather than a
   desktop: D-pad bottom-left and the B/A pair bottom-right (B low, A high, the
   real GBA diagonal), Select/Start stacked between them. Held sideways the L/R
-  pills sit in the top corners under the index fingers; held upright nothing
-  reaches the top of the glass, so they ride just above each thumb cluster.
+  pills sit in the top corners under the index fingers and the pause button
+  moves into the left margin under L, off the picture; held upright nothing
+  reaches the top of the glass, so L/R ride at the bottom edge as part of each
+  thumb cluster.
+- **Touch model** — the D-pad and the A/B pair are each a single pointer
+  surface. A finger is tracked by `PointerId` and re-resolved against the pad
+  centre on every move, so a thumb can roll from A to B or slide from left to
+  down without lifting; a 10% dead zone in the middle keeps a resting thumb from
+  registering. Opening the pause menu removes the pads instead of dimming them.
 - **Language** — English and 简体中文 ship inside the APK. Settings (the gear
   in the library header) switches the UI at runtime without touching the phone's
   system language; the choice is stored and survives a restart. Dates follow it

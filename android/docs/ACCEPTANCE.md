@@ -22,12 +22,12 @@ Pass after it was exercised on a running build.
 | STL | `c++_static` (see "16 KB pages" below) |
 
 Phone APK: `app/build/outputs/apk/arm64/debug/app-arm64-debug.apk`
-61,789,931 bytes, SHA-256
-`4689c4621d2215eba462f3ed1608495334c9ef6c3425f749d7ed3abf4321a59a`.
+61,559,499 bytes, SHA-256
+`8e793673c175117dfc6f77c8ef4cdb831930f2ec74376c9cdbc53ddd37b65cb8`.
 
 Emulator APK: `app/build/outputs/apk/emulator/debug/app-emulator-debug.apk`
-63,688,033 bytes, SHA-256
-`e69cdc20e2f85aa7e5533147fa703e4df63ffec89b1ed0c2122a500cc2152c41`.
+63,688,049 bytes, SHA-256
+`875505c4f385b8da392bcc21cd7b9f92b96dcbb89ef2856d6c0222701bc11ff9`.
 
 Both are signed with the standard Android debug key
 (`CN=Android Debug, O=Android, C=US`, certificate SHA-256
@@ -108,6 +108,8 @@ performance, Bluetooth gamepad, battery, thermal throttling) remain **Untested**
 | First launch | Empty state, not a blank screen | "No games yet" + Import ROM button; no floating button duplicated in the empty state | Pass |
 | Imported ROM appears and plays | Row with size and platform badge, opens the game | Library row shows `16.0 MB`; tapping it starts the session | Pass |
 | System file picker | Uses `ACTION_OPEN_DOCUMENT` | Manifest needs no storage permission; picker returns a content URI that is streamed into app storage | Pass (code path exercised) |
+| Import on a fresh install | The first import succeeds | `RomImporter` checked `usableSpace` before `ensureDirectories()`; a directory that did not exist yet reports 0 bytes free, so every first import on a clean install failed with "Not enough free space to copy that ROM." while `/data` had 4.9 GB free. The check now runs after the directories exist | Pass |
+| Import result dialog | Says what actually happened | Success and failure shared one dialog whose title was hard-coded to "Import failed", so a successful import was announced as a failure. The title now follows the outcome ("Import" / "Import failed") | Pass |
 | Duplicate import | Rejected as "already in your library" | SHA-256 keyed insert; second import is a no-op | Untested on device (unit-tested only) |
 | GB / GBC import | Accepted, 160x144 letterboxed | Core supports both; no GB/GBC ROM was available for a device run | Untested |
 | Delete game | Row, ROM and saves removed | Two-phase delete implemented; not exercised on device | Untested |
@@ -121,7 +123,9 @@ performance, Bluetooth gamepad, battery, thermal throttling) remain **Untested**
 | Nearest-neighbour scaling | Crisp pixels | Pixels are sharp, no bilinear blur | Pass |
 | Touch input | D-pad, A/B, L/R, Start, Select | All eight reach the game: START advances the title screen, A confirms the menu and advances dialogue | Pass |
 | A/B visibility | Both face buttons visible and tappable | Fixed in this pass: the L/R pills used to overlap the A/B circles and hid them | Pass |
-| Touchpad layout after rotation | Usable in landscape | D-pad bottom-left, Select/Start stacked centre, B/A bottom-right in the GBA diagonal, L/R in the top corners under the index fingers | Pass |
+| Touchpad layout after rotation | Usable in landscape | D-pad bottom-left, Select/Start stacked centre, B/A bottom-right in the GBA diagonal, L/R in the top corners under the index fingers. The picture is centred in the band the pads leave free, so neither orientation pushes it against one edge | Pass |
+| Continuous direction change | Sliding a thumb across the D-pad changes direction without lifting | The D-pad and the A/B pair are each one pointer surface, not per-button hit boxes: a finger is tracked by `PointerId` and re-resolved against the centre every move, so diagonals and reversals follow the thumb. A neutral 10% dead zone in the middle keeps a resting thumb from registering | Pass |
+| Pads while paused | The menu is the only thing on screen | Opening the pause menu removes the pads instead of dimming them; a disabled pad peeking out from under the dialog reads as leftover chrome | Pass |
 | Audio | In sync, no crackle | Oboe stream runs; the emulator was started with `-no-audio`, so nothing was heard | Untested (no listening device) |
 | 2x / 4x speed | Frame rate changes, pitch does not | Selecting 2x shows the `2x` badge and the frame counter doubles; audio was not audible | Partially tested — speed Pass, audio Untested |
 | Mute | Silences without stopping emulation | Toggles; frame counter keeps advancing | Pass (state only) |
@@ -144,15 +148,16 @@ interface can be read in Chinese on a phone whose system language is English.
 | Empty state | Explains itself, offers the import action | Themed icon block, "No games yet", explanation and a full-width Import ROM button; no duplicated floating button | Pass |
 | Light / dark | Follows the system setting | Library uses the cloud palette in light mode and ink in dark; play uses the stage palette in both, because a game screen should not turn white | Pass |
 | Game page framing | Screen keeps 3:2, fills the display, is never covered by controls | The picture is laid out from the measured box at its own aspect ratio on a rounded bezel with a soft glow; it spans the full width and the controls are translucent overlays in the letterbox bands | Pass |
-| Landscape layout | Reachable with two thumbs, picture not covered | No deck: D-pad bottom-left, B/A bottom-right, Select/Start between them, L/R in the top corners for the index fingers; the picture fills the height | Pass |
-| Portrait layout | Reachable with two thumbs on a tall phone | Same corners, but L/R move just above the thumb clusters because the top of a 6.4" screen is out of reach | Pass |
+| Landscape layout | Reachable with two thumbs, picture not covered | No deck: D-pad bottom-left, B/A bottom-right, Select/Start in the bottom band between them, L/R in the top corners for the index fingers. The picture is centred in the remaining 3:2 box rather than pinned to the top, and the pause button moved out of the picture into the left margin under L, where neither thumb nor index finger can reach the game | Pass |
+| Portrait layout | Reachable with two thumbs on a tall phone | Same corners, but L/R ride at the bottom edge as part of each thumb cluster, because the top of a 6.4" screen is out of reach. The picture is centred in the band above the pads, so the letterbox is split evenly instead of pooling under the screen | Pass |
 | Pause menu | Fits on screen in both orientations | Portrait caps at 460 dp with four stacked slot cards; a short landscape viewport caps at 560 dp and folds the slots into a 2x2 grid so Resume and Exit stay above the fold. Saving over a filled slot asks before it overwrites | Pass |
 | Language | The UI can be read in Chinese without changing the phone's system language | English and 简体中文 both ship in the APK. A gear in the library header opens Settings, which switches the app locale at runtime (`LocaleManager` wraps the base context and recreates the activity); the choice persists, and dates follow it, so cards read "12月1日 19:30" instead of "Dec 1, 19:30" | Pass |
 | Haptics | Buttons give feedback | D-pad, face and shoulder buttons fire `HapticFeedbackType.LongPress` on press | Pass (device vibrates) |
 
 Screenshots from the emulator build are kept outside the repository; the states
-above were captured in portrait (library, empty, play, pause menu) and
-landscape (library, play, pause menu).
+above were captured in portrait (library, empty, play, pause menu, controls
+held and slid) and landscape (library, play, pause menu, pause button in the
+left margin).
 
 ### Lifecycle
 

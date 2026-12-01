@@ -23,6 +23,7 @@
     <string name="import_error_unreadable">That file could not be read.</string>
     <string name="import_already_present">That game is already in your library.</string>
     <string name="import_done">Game imported.</string>
+    <string name="import_title">Import</string>
 
     <string name="action_delete">Delete</string>
     <string name="action_cancel">Cancel</string>

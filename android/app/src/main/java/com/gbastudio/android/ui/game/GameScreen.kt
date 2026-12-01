@@ -23,6 +23,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -48,6 +49,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -64,6 +66,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.PointerEventType
+import androidx.compose.ui.input.pointer.PointerId
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
@@ -195,10 +198,17 @@ fun GameScreen(
                     .navigationBarsPadding(),
             ) {
                 GameStage(
+                    // The picture is centred in the band the pads leave free, so
+                    // the dark glass is shared evenly above and below it instead
+                    // of pooling in one half. Sideways the band at the bottom is
+                    // deep enough for SELECT/START to sit clear of the game.
                     modifier = Modifier
                         .fillMaxSize()
-                        .padding(top = if (landscape) 0.dp else 54.dp),
-                    alignTop = !landscape,
+                        .padding(
+                            top = if (landscape) 0.dp else 56.dp,
+                            bottom = if (landscape) 64.dp else 176.dp,
+                        ),
+                    alignTop = false,
                     state = session.state,
                     ratio = ratio,
                     onSurfaceReady = onSurfaceReady,
@@ -206,12 +216,17 @@ fun GameScreen(
                     onPadMask = onGamepadMask,
                     onExit = onExit,
                 )
-                Controls(
-                    enabled = touchEnabled,
-                    onMask = onTouchMask,
-                    landscape = landscape,
-                    modifier = Modifier.fillMaxSize(),
-                )
+                // The pads are hidden, not just disabled, while the menu is up:
+                // dimmed circles peeking out from under the dialog read as
+                // leftover chrome rather than as a modal.
+                if (!menuOpen) {
+                    Controls(
+                        enabled = touchEnabled,
+                        onMask = onTouchMask,
+                        landscape = landscape,
+                        modifier = Modifier.fillMaxSize(),
+                    )
+                }
                 TopBar(
                     title = title,
                     speed = session.speed,
@@ -355,7 +370,12 @@ private fun GameStage(
     }
 }
 
-/** A small floating pill: pause, title, and the current speed. */
+/**
+ * Pause, title, and the current speed. Upright it floats above the picture,
+ * where the bezel is empty. Sideways the picture fills the height, so the same
+ * controls move into the left margin under the L shoulder, clear of both the
+ * game and the thumbs.
+ */
 @Composable
 private fun TopBar(
     title: String,
@@ -364,6 +384,32 @@ private fun TopBar(
     landscape: Boolean,
     onOpenMenu: () -> Unit,
 ) {
+    if (landscape) {
+        Column(
+            Modifier
+                .padding(start = 18.dp, top = 76.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Surface(
+                shape = CircleShape,
+                color = StageBezel.copy(alpha = 0.72f),
+                border = BorderStroke(1.dp, Color.White.copy(alpha = 0.08f)),
+                tonalElevation = 3.dp,
+            ) {
+                IconButton(onClick = onOpenMenu, modifier = Modifier.size(46.dp)) {
+                    Icon(
+                        Icons.Filled.Pause,
+                        contentDescription = stringResource(R.string.menu_title),
+                        modifier = Modifier.size(20.dp),
+                    )
+                }
+            }
+            if (muted) Chip(stringResource(R.string.menu_mute))
+            if (speed != 1) Chip(speed.toString() + "x", accent = true)
+        }
+        return
+    }
     Box(
         Modifier
             .fillMaxWidth()
@@ -451,11 +497,14 @@ private fun EmulatorHost(
 }
 
 /**
- * The floating pads. A phone is held by both hands, so the D-pad sits at the
- * bottom-left corner of the glass and the face buttons at the bottom-right;
- * the shoulders fall under the index fingers at the top corners, and
- * SELECT/START are parked between the thumbs where they stay out of the way.
- * Nothing is stacked in one column and nothing needs a second hand to reach.
+ * The floating pads. A phone is held by both hands: the D-pad sits at the
+ * bottom-left corner of the glass and the face buttons at the bottom-right,
+ * where both thumbs already rest. Nothing is stacked in one column and nothing
+ * needs a second hand.
+ *
+ * Upright, the shoulders move to the side edges where the index fingers close
+ * around the phone. Sideways, the picture keeps a band of its own along the
+ * bottom so SELECT/START never sit on top of the game.
  */
 @Composable
 private fun Controls(
@@ -464,18 +513,26 @@ private fun Controls(
     landscape: Boolean,
     modifier: Modifier = Modifier,
 ) {
+    // The cross and the face buttons each read their own pointer stream, so a
+    // thumb can roll from one button to the next without lifting. The pills are
+    // plain press/release pairs.
+    var directions by remember { mutableIntStateOf(0) }
+    var face by remember { mutableIntStateOf(0) }
     val held = remember { mutableStateListOf<Int>() }
+    val latestOnMask by rememberUpdatedState(onMask)
 
     fun emit() {
-        var mask = 0
+        var mask = directions or face
         for (bit in held) mask = mask or bit
-        onMask(InputMask.normalize(mask))
+        latestOnMask(InputMask.normalize(mask))
     }
 
     DisposableEffect(enabled) {
         if (!enabled) {
             held.clear()
-            onMask(0)
+            directions = 0
+            face = 0
+            latestOnMask(0)
         }
         onDispose { }
     }
@@ -483,120 +540,187 @@ private fun Controls(
     val press: (Int) -> Unit = { bit -> held.add(bit); emit() }
     val release: (Int) -> Unit = { bit -> held.remove(bit); emit() }
 
-    val padSide = if (landscape) 152.dp else 136.dp
-    val faceSide = if (landscape) 150.dp else 132.dp
-    val edge = if (landscape) 22.dp else 8.dp
-    val centerWidth = if (landscape) 68.dp else 56.dp
+    val padSide = if (landscape) 148.dp else 158.dp
+    val faceSide = if (landscape) 132.dp else 148.dp
+    val edge = if (landscape) 18.dp else 10.dp
+    val centerWidth = if (landscape) 84.dp else 62.dp
 
     Box(modifier) {
         DPad(
             enabled = enabled,
-            held = held,
+            held = directions,
+            onDirections = { directions = it; emit() },
             side = padSide,
-            onPress = press,
-            onRelease = release,
             modifier = Modifier
                 .align(Alignment.BottomStart)
                 .padding(start = edge, bottom = edge),
         )
         ActionPad(
             enabled = enabled,
-            held = held,
-            onPress = press,
-            onRelease = release,
-            side = if (landscape) 132.dp else 124.dp,
+            held = face,
+            onFace = { face = it; emit() },
+            side = faceSide,
             modifier = Modifier
                 .align(Alignment.BottomEnd)
                 .padding(end = edge, bottom = edge),
         )
-        // SELECT/START: rarely pressed, so they sit between the thumbs rather
-        // than inside either thumb's primary arc.
-        Column(
-            Modifier
-                .align(Alignment.BottomCenter)
-                .padding(bottom = edge)
-                .width(centerWidth),
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
+
+        // SELECT/START are tapped once in a while, so they stay between the
+        // thumbs: a stack in the gap upright, a short row in the band sideways.
+        if (landscape) {
+            Row(
+                Modifier
+                    .align(Alignment.BottomCenter)
+                    .padding(bottom = edge),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                PillButton(
+                    label = stringResource(R.string.button_select),
+                    enabled = enabled,
+                    pressed = held.contains(InputMask.SELECT),
+                    onPress = { press(InputMask.SELECT) },
+                    onRelease = { release(InputMask.SELECT) },
+                    wide = true,
+                )
+                PillButton(
+                    label = stringResource(R.string.button_start),
+                    enabled = enabled,
+                    pressed = held.contains(InputMask.START),
+                    onPress = { press(InputMask.START) },
+                    onRelease = { release(InputMask.START) },
+                    wide = true,
+                )
+            }
+        } else {
+            Column(
+                Modifier
+                    .align(Alignment.BottomCenter)
+                    .padding(bottom = edge)
+                    .width(centerWidth),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                PillButton(
+                    label = stringResource(R.string.button_select),
+                    enabled = enabled,
+                    pressed = held.contains(InputMask.SELECT),
+                    onPress = { press(InputMask.SELECT) },
+                    onRelease = { release(InputMask.SELECT) },
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                PillButton(
+                    label = stringResource(R.string.button_start),
+                    enabled = enabled,
+                    pressed = held.contains(InputMask.START),
+                    onPress = { press(InputMask.START) },
+                    onRelease = { release(InputMask.START) },
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+        }
+
+        // Shoulders. Sideways the index fingers reach the top corners, so that
+        // is where they go. Upright nothing reaches the top of the glass, so
+        // they ride the side edges instead, where a wrapped finger finds them.
+        if (landscape) {
             PillButton(
-                label = stringResource(R.string.button_select),
+                label = "L",
                 enabled = enabled,
-                pressed = held.contains(InputMask.SELECT),
-                onPress = { press(InputMask.SELECT) },
-                onRelease = { release(InputMask.SELECT) },
-                modifier = Modifier.fillMaxWidth(),
+                pressed = held.contains(InputMask.L),
+                onPress = { press(InputMask.L) },
+                onRelease = { release(InputMask.L) },
+                wide = true,
+                modifier = Modifier
+                    .align(Alignment.TopStart)
+                    .padding(start = edge, top = edge),
             )
             PillButton(
-                label = stringResource(R.string.button_start),
+                label = "R",
                 enabled = enabled,
-                pressed = held.contains(InputMask.START),
-                onPress = { press(InputMask.START) },
-                onRelease = { release(InputMask.START) },
-                modifier = Modifier.fillMaxWidth(),
+                pressed = held.contains(InputMask.R),
+                onPress = { press(InputMask.R) },
+                onRelease = { release(InputMask.R) },
+                wide = true,
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(end = edge, top = edge),
+            )
+        } else {
+            PillButton(
+                label = "L",
+                enabled = enabled,
+                pressed = held.contains(InputMask.L),
+                onPress = { press(InputMask.L) },
+                onRelease = { release(InputMask.L) },
+                vertical = true,
+                modifier = Modifier
+                    .align(Alignment.BottomStart)
+                    .padding(start = edge, bottom = edge + padSide + 14.dp),
+            )
+            PillButton(
+                label = "R",
+                enabled = enabled,
+                pressed = held.contains(InputMask.R),
+                onPress = { press(InputMask.R) },
+                onRelease = { release(InputMask.R) },
+                vertical = true,
+                modifier = Modifier
+                    .align(Alignment.BottomEnd)
+                    .padding(end = edge, bottom = edge + faceSide + 14.dp),
             )
         }
-        // Shoulders. Held sideways, the index fingers reach the top corners, so
-        // that is where they go; held upright nothing reaches the top of the
-        // glass, so they ride just above the thumbs instead.
-        val shoulderTop = if (landscape) edge else null
-        PillButton(
-            label = "L",
-            enabled = enabled,
-            pressed = held.contains(InputMask.L),
-            onPress = { press(InputMask.L) },
-            onRelease = { release(InputMask.L) },
-            wide = true,
-            modifier = if (landscape) {
-                Modifier
-                    .align(Alignment.TopStart)
-                    .padding(start = edge, top = shoulderTop ?: edge)
-            } else {
-                Modifier
-                    .align(Alignment.BottomStart)
-                    .padding(start = edge, bottom = edge + padSide + 10.dp)
-            },
-        )
-        PillButton(
-            label = "R",
-            enabled = enabled,
-            pressed = held.contains(InputMask.R),
-            onPress = { press(InputMask.R) },
-            onRelease = { release(InputMask.R) },
-            wide = true,
-            modifier = if (landscape) {
-                Modifier
-                    .align(Alignment.TopEnd)
-                    .padding(end = edge, top = shoulderTop ?: edge)
-            } else {
-                Modifier
-                    .align(Alignment.BottomEnd)
-                    .padding(end = edge, bottom = edge + faceSide + 10.dp)
-            },
-        )
     }
 }
 
 /**
- * One rounded cross drawn in a single canvas, with four invisible hit zones on
- * the arms. Drawing it instead of stacking buttons keeps the silhouette clean,
- * and the whole pad is translucent so the picture still reads through it.
+ * One rounded cross drawn in a single canvas. The whole square is a touch
+ * surface rather than four separate hit boxes: a finger that lands on an arm
+ * reports that arm, a finger in the gap between two arms reports the diagonal,
+ * and sliding the thumb walks the direction round instead of dropping it.
  */
 @Composable
 private fun DPad(
     enabled: Boolean,
-    held: List<Int>,
-    onPress: (Int) -> Unit,
-    onRelease: (Int) -> Unit,
-    side: Dp = 138.dp,
+    held: Int,
+    onDirections: (Int) -> Unit,
+    side: Dp = 132.dp,
     modifier: Modifier = Modifier,
 ) {
-    val arm = side / 3
+    val latest by rememberUpdatedState(onDirections)
     val pad = Color.White.copy(alpha = 0.13f)
     val glyphColor = Color.White.copy(alpha = 0.72f)
     val activeColor = MaterialTheme.colorScheme.primary
 
-    Box(modifier.size(side)) {
+    Box(
+        modifier
+            .size(side)
+            .pointerInput(enabled) {
+                if (!enabled) return@pointerInput
+                awaitPointerEventScope {
+                    val fingers = mutableMapOf<PointerId, Int>()
+                    while (true) {
+                        val event = awaitPointerEvent()
+                        var changed = false
+                        for (change in event.changes) {
+                            if (change.pressed) {
+                                val bits = directionBits(change.position, size.width.toFloat())
+                                if (fingers[change.id] != bits) {
+                                    fingers[change.id] = bits
+                                    changed = true
+                                }
+                            } else if (fingers.remove(change.id) != null) {
+                                changed = true
+                            }
+                        }
+                        if (changed) {
+                            var mask = 0
+                            for (bits in fingers.values) mask = mask or bits
+                            latest(mask)
+                        }
+                    }
+                }
+            },
+    ) {
         Canvas(Modifier.fillMaxSize()) {
             val s = size.minDimension
             val a = s / 3f
@@ -631,84 +755,112 @@ private fun DPad(
                 ),
             )
             for ((bit, points) in arrows) {
-                val active = held.contains(bit)
+                val active = (held and bit) != 0
                 val tint = if (active) activeColor else glyphColor
                 drawLine(tint, points[0], points[1], stroke, StrokeCap.Round)
                 drawLine(tint, points[1], points[2], stroke, StrokeCap.Round)
             }
         }
-        // Hit zones sit on the arms; the centre stays inert like the real thing.
-        Box(
-            Modifier
-                .align(Alignment.TopCenter)
-                .size(arm)
-                .hold(enabled, { onPress(InputMask.UP) }, { onRelease(InputMask.UP) }),
-        )
-        Box(
-            Modifier
-                .align(Alignment.BottomCenter)
-                .size(arm)
-                .hold(enabled, { onPress(InputMask.DOWN) }, { onRelease(InputMask.DOWN) }),
-        )
-        Box(
-            Modifier
-                .align(Alignment.CenterStart)
-                .size(arm)
-                .hold(enabled, { onPress(InputMask.LEFT) }, { onRelease(InputMask.LEFT) }),
-        )
-        Box(
-            Modifier
-                .align(Alignment.CenterEnd)
-                .size(arm)
-                .hold(enabled, { onPress(InputMask.RIGHT) }, { onRelease(InputMask.RIGHT) }),
-        )
+    }
+}
+
+/**
+ * Turns a finger position on the cross into direction bits. A press on an arm
+ * is cardinal; a press in the notch between two arms is that diagonal, which is
+ * how a real cross behaves and what GBA games expect when walking.
+ */
+private fun directionBits(position: Offset, side: Float): Int {
+    val dx = position.x - side / 2f
+    val dy = position.y - side / 2f
+    val ax = kotlin.math.abs(dx)
+    val ay = kotlin.math.abs(dy)
+    // The centre of the cross is inert, like the pivot on the real thing.
+    if (ax < side * 0.10f && ay < side * 0.10f) return 0
+    val horizontal = if (dx < 0) InputMask.LEFT else InputMask.RIGHT
+    val vertical = if (dy < 0) InputMask.UP else InputMask.DOWN
+    return when {
+        ax > ay * 1.6f -> horizontal
+        ay > ax * 1.6f -> vertical
+        else -> horizontal or vertical
     }
 }
 
 /**
  * B low-left, A up-right: the diagonal of a real GBA, which lets one thumb roll
- * between the two without moving the hand.
+ * between the two without moving the hand. Both buttons share one touch
+ * surface, so rolling actually works instead of needing a lift.
  */
 @Composable
 private fun ActionPad(
     enabled: Boolean,
-    held: List<Int>,
-    onPress: (Int) -> Unit,
-    onRelease: (Int) -> Unit,
-    side: Dp = 128.dp,
+    held: Int,
+    onFace: (Int) -> Unit,
+    side: Dp = 124.dp,
     modifier: Modifier = Modifier,
 ) {
-    Box(modifier.size(side)) {
+    val latest by rememberUpdatedState(onFace)
+    Box(
+        modifier
+            .size(side)
+            .pointerInput(enabled) {
+                if (!enabled) return@pointerInput
+                awaitPointerEventScope {
+                    val fingers = mutableMapOf<PointerId, Int>()
+                    while (true) {
+                        val event = awaitPointerEvent()
+                        var changed = false
+                        for (change in event.changes) {
+                            if (change.pressed) {
+                                val bit = faceBit(change.position, size.width.toFloat())
+                                if (fingers[change.id] != bit) {
+                                    fingers[change.id] = bit
+                                    changed = true
+                                }
+                            } else if (fingers.remove(change.id) != null) {
+                                changed = true
+                            }
+                        }
+                        if (changed) {
+                            var mask = 0
+                            for (bit in fingers.values) mask = mask or bit
+                            latest(mask)
+                        }
+                    }
+                }
+            },
+    ) {
         RoundButton(
             label = "B",
-            enabled = enabled,
-            pressed = held.contains(InputMask.B),
-            onPress = { onPress(InputMask.B) },
-            onRelease = { onRelease(InputMask.B) },
+            pressed = (held and InputMask.B) != 0,
             modifier = Modifier.align(Alignment.BottomStart),
         )
         RoundButton(
             label = "A",
-            enabled = enabled,
-            pressed = held.contains(InputMask.A),
-            onPress = { onPress(InputMask.A) },
-            onRelease = { onRelease(InputMask.A) },
+            pressed = (held and InputMask.A) != 0,
             modifier = Modifier.align(Alignment.TopEnd),
         )
+    }
+}
+
+/** Whichever face button is nearer to the finger wins; the split is the diagonal. */
+private fun faceBit(position: Offset, side: Float): Int {
+    val a = Offset(side * 0.75f, side * 0.25f)
+    val b = Offset(side * 0.25f, side * 0.75f)
+    return if ((position - a).getDistance() <= (position - b).getDistance()) {
+        InputMask.A
+    } else {
+        InputMask.B
     }
 }
 
 @Composable
 private fun RoundButton(
     label: String,
-    enabled: Boolean,
     pressed: Boolean,
-    onPress: () -> Unit,
-    onRelease: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     Surface(
-        modifier = modifier.size(66.dp).hold(enabled, onPress, onRelease),
+        modifier = modifier.size(66.dp),
         shape = CircleShape,
         color = if (pressed) MaterialTheme.colorScheme.primary else Color.White.copy(alpha = 0.13f),
         border = BorderStroke(
@@ -737,13 +889,18 @@ private fun PillButton(
     onRelease: () -> Unit,
     modifier: Modifier = Modifier,
     wide: Boolean = false,
+    vertical: Boolean = false,
 ) {
-    // The caller owns the width (shoulder pills are fixed, SELECT/START fill the
-    // middle column); only the height and the look are decided here.
+    // The caller owns the width of the fill-width pills; the fixed shapes are
+    // decided here so every shoulder and every SELECT/START matches.
+    val shape = when {
+        vertical -> Modifier.width(42.dp).height(78.dp)
+        wide -> Modifier.width(84.dp).height(38.dp)
+        else -> Modifier.height(32.dp)
+    }
     Surface(
         modifier = modifier
-            .then(if (wide) Modifier.width(84.dp) else Modifier)
-            .height(if (wide) 38.dp else 32.dp)
+            .then(shape)
             .hold(enabled, onPress, onRelease),
         shape = RoundedCornerShape(19.dp),
         color = if (pressed) MaterialTheme.colorScheme.primary else Color.White.copy(alpha = 0.12f),
