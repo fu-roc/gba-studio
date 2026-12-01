@@ -1,0 +1,61 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">GBA Studio</string>
+
+    <string name="library_import">导入 ROM</string>
+    <string name="library_recent">最近游玩</string>
+    <string name="library_all">全部游戏</string>
+    <string name="library_count_and_size">%1$d 款游戏 · %2$s</string>
+    <string name="library_continue">继续游玩</string>
+    <string name="library_last_played">上次游玩 %1$s</string>
+    <string name="library_formats">.gba · .gb · .gbc</string>
+    <string name="library_importing">正在导入…</string>
+    <string name="library_never_played">从未游玩</string>
+    <string name="library_empty_title">还没有游戏</string>
+    <string name="library_empty_body">导入 .gba、.gb 或 .gbc 文件即可开始。ROM 只保存在本机。</string>
+    <string name="library_delete_title">删除游戏？</string>
+    <string name="library_delete_body">将从本机删除 %1$s 及其存档文件。</string>
+
+    <string name="import_failed_title">导入失败</string>
+    <string name="import_error_extension">只能导入 .gba、.gb 和 .gbc 文件。</string>
+    <string name="import_error_too_large">文件超过 ROM 的 32 MB 上限。</string>
+    <string name="import_error_space">存储空间不足，无法复制该 ROM。</string>
+    <string name="import_error_unreadable">无法读取该文件。</string>
+    <string name="import_already_present">该游戏已在游戏库中。</string>
+    <string name="import_done">导入完成。</string>
+
+    <string name="action_delete">删除</string>
+    <string name="action_cancel">取消</string>
+    <string name="action_ok">好</string>
+    <string name="action_close">关闭</string>
+    <string name="action_back">返回</string>
+    <string name="action_more">更多</string>
+
+    <string name="game_loading">载入中…</string>
+    <string name="game_open_failed">游戏无法启动。</string>
+    <string name="game_rom_missing">ROM 文件已丢失，请重新导入。</string>
+
+    <string name="button_select">SELECT</string>
+    <string name="button_start">START</string>
+
+    <string name="menu_title">已暂停</string>
+    <string name="menu_speed">倍速</string>
+    <string name="menu_mute">静音</string>
+    <string name="menu_unmute">开启声音</string>
+    <string name="menu_slots">即时存档</string>
+    <string name="menu_slot">存档位 %1$d</string>
+    <string name="menu_slot_empty">空</string>
+    <string name="menu_slot_save">保存</string>
+    <string name="menu_slot_load">读取</string>
+    <string name="menu_overwrite_title">覆盖这个存档位？</string>
+    <string name="menu_overwrite_body">该槽位里的即时存档会被替换。游戏内的电池存档不受影响。</string>
+    <string name="menu_overwrite_action">覆盖</string>
+    <string name="menu_resume">继续游戏</string>
+    <string name="menu_exit">退出</string>
+
+    <string name="notice_state_saved">已保存。</string>
+    <string name="notice_state_loaded">已读取。</string>
+    <string name="notice_state_save_failed">该存档位保存失败。</string>
+    <string name="notice_state_load_failed">该存档位读取失败。</string>
+    <string name="notice_battery_failed">存档文件写入失败。</string>
+</resources>

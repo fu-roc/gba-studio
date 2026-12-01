@@ -1,0 +1,445 @@
+// GBA Studio Android - mGBA-backed emulation core.
+// Upstream: mGBA 0.10.5 (MPL-2.0); see third_party/mgba/.
+//
+// Threading contract: the core struct is only touched by the emulation thread
+// or by control calls holding coreMutex_. Frames and audio are published
+// through their own small locks so the render and audio threads never wait on
+// an emulated frame.
+#include "core/gba_core.h"
+
+
+#include <fcntl.h>
+#include <unistd.h>
+
+#include <algorithm>
+#include <chrono>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+
+#include <mgba/core/blip_buf.h>
+#include <mgba/core/core.h>
+#include <mgba/core/interface.h>
+#include <mgba/gba/core.h>
+#include <mgba/gb/core.h>
+#include <mgba-util/vfs.h>
+
+namespace gbastudio {
+namespace {
+
+constexpr unsigned kGBWidth = 160;
+constexpr unsigned kGBHeight = 144;
+constexpr unsigned kGBAWidth = 240;
+constexpr unsigned kGBAHeight = 160;
+// Both cores render into a GBA-sized buffer so one stride works for either.
+constexpr size_t kFrameStride = kGBAWidth;
+constexpr size_t kFrameCapacity = kFrameStride * kGBAHeight;
+constexpr size_t kAudioRingSamples = 16384;  // interleaved int16
+constexpr unsigned kOutputSampleRate = 48000;
+constexpr size_t kGBInternalSamples = 512;
+constexpr size_t kMaxInternalSamples = 0x4000;
+
+const char* kBuildId = "mGBA-0.10.5+gba-studio-android-1";
+
+// Maps our portable mask onto mGBA's key bits (GBAKey / GBKey share the
+// first eight positions; only GBA has shoulders).
+uint32_t ToCoreKeys(uint32_t mask, bool isGba) {
+  uint32_t keys = 0;
+  if (mask & kKeyA) keys |= 1u << 0;
+  if (mask & kKeyB) keys |= 1u << 1;
+  if (mask & kKeySelect) keys |= 1u << 2;
+  if (mask & kKeyStart) keys |= 1u << 3;
+  if (mask & kKeyRight) keys |= 1u << 4;
+  if (mask & kKeyLeft) keys |= 1u << 5;
+  if (mask & kKeyUp) keys |= 1u << 6;
+  if (mask & kKeyDown) keys |= 1u << 7;
+  if (isGba) {
+    if (mask & kKeyR) keys |= 1u << 8;
+    if (mask & kKeyL) keys |= 1u << 9;
+  }
+  return keys;
+}
+
+// mAVStream carries no user-data pointer, so the owner is recovered from a
+// wrapper whose first member *is* the stream: the two addresses are the same,
+// which makes the cast back from the callback well defined.
+struct AvStreamHost {
+  mAVStream stream;
+  EmulatorCore* owner;
+};
+
+void PostVideoFrameThunk(struct mAVStream* stream, const color_t* buffer, size_t stride) {
+  auto* host = reinterpret_cast<AvStreamHost*>(stream);
+  if (host->owner) host->owner->OnVideoFrame(buffer, stride);
+}
+
+void PostAudioBufferThunk(struct mAVStream* stream, blip_t* left, blip_t* right) {
+  auto* host = reinterpret_cast<AvStreamHost*>(stream);
+  if (host->owner) host->owner->OnAudioBuffer(left, right);
+}
+
+void SavedataUpdatedThunk(void* context) {
+  auto* self = static_cast<EmulatorCore*>(context);
+  if (self) self->MarkBatteryDirty();
+}
+
+}  // namespace
+
+EmulatorCore::EmulatorCore() {
+  coreBuildId_ = kBuildId;
+  auto* host = new AvStreamHost();
+  std::memset(&host->stream, 0, sizeof(mAVStream));
+  host->stream.postVideoFrame = PostVideoFrameThunk;
+  host->stream.postAudioBuffer = PostAudioBufferThunk;
+  host->owner = this;
+  stream_ = &host->stream;
+  std::memset(&callbacks_, 0, sizeof(callbacks_));
+  callbacks_.context = this;
+  callbacks_.savedataUpdated = SavedataUpdatedThunk;
+  audioRing_.assign(kAudioRingSamples, 0);
+  frameBuffer_.assign(kFrameCapacity, 0);
+}
+
+EmulatorCore::~EmulatorCore() {
+  Close();
+  delete reinterpret_cast<AvStreamHost*>(stream_);
+}
+
+OpenResult EmulatorCore::Open(const std::string& romPath, const std::vector<uint8_t>& battery) {
+  OpenResult result;
+  std::lock_guard<std::mutex> lock(coreMutex_);
+  DestroyCoreLocked();
+
+  struct VFile* rom = VFileOpen(romPath.c_str(), O_RDONLY);
+  if (!rom) {
+    result.error = "rom_open_failed";
+    return result;
+  }
+
+  mCore* core = mCoreFindVF(rom);
+  if (!core) {
+    rom->close(rom);
+    result.error = "rom_unrecognized";
+    return result;
+  }
+
+  // mCoreInitConfig/init come before any buffer or stream setup so the core
+  // knows its platform by the time we size the audio path.
+  mCoreInitConfig(core, "gba-studio-android");
+  core->init(core);
+  platform_ = core->platform(core) == mPLATFORM_GBA ? PLATFORM_GBA : PLATFORM_GB;
+  const bool isGba = platform_ == PLATFORM_GBA;
+
+  width_ = isGba ? kGBAWidth : kGBWidth;
+  height_ = isGba ? kGBAHeight : kGBHeight;
+  frameBuffer_.assign(kFrameCapacity, 0);
+  hasFrame_ = false;
+  frameSequence_ = 0;
+
+  core->setVideoBuffer(core, reinterpret_cast<color_t*>(frameBuffer_.data()), kFrameStride);
+  core->setAVStream(core, stream_);
+  core->addCoreCallbacks(core, &callbacks_);
+
+  // The audio channel blip buffers are created by core->init and carry a
+  // hardcoded 96 kHz rate; they must be re-rated to the device rate.
+  audioLeft_ = core->getAudioChannel(core, 0);
+  audioRight_ = core->getAudioChannel(core, 1);
+  if (audioLeft_ && audioRight_) {
+    const double sourceRate = static_cast<double>(core->frequency(core));
+    blip_set_rates(audioLeft_, sourceRate, kOutputSampleRate);
+    blip_set_rates(audioRight_, sourceRate, kOutputSampleRate);
+    const double samplesPerFrame =
+        (static_cast<double>(kOutputSampleRate) * core->frameCycles(core)) / sourceRate;
+    audioSamplesPerFrame_ = static_cast<size_t>(samplesPerFrame) + 1;
+    size_t internal = isGba ? audioSamplesPerFrame_ * 2 : kGBInternalSamples;
+    internal = std::min(internal, kMaxInternalSamples);
+    core->setAudioBufferSize(core, internal);
+  }
+
+  // Attaching the battery before loadROM lets the core pick up the saved
+  // data size as soon as the cartridge type is detected. Ownership of the
+  // VFile passes to the core, which closes it on teardown.
+  if (!battery.empty()) {
+    struct VFile* sav = VFileMemChunk(battery.data(), battery.size());
+    if (sav) core->loadSave(core, sav);
+  }
+
+  if (!core->loadROM(core, rom)) {
+    mCoreConfigDeinit(&core->config);
+    // deinit() frees the core struct itself; freeing it here would double free.
+    core->deinit(core);
+    rom->close(rom);
+    result.error = "rom_load_failed";
+    return result;
+  }
+  // GBALoadROM keeps the VFile as gba->romVf and closes it on unload, so it is
+  // owned by the core from here on; closing it again would free it twice and
+  // fault inside GBAUnloadROM during teardown.
+
+  char title[16] = {0};
+  core->getGameTitle(core, title);
+
+  core_ = core;
+  // loadROM only maps the cartridge; the CPU starts at its reset vector here.
+  // Running frames without this leaves the ARM core executing whatever the
+  // freshly zeroed memory held, which faults on the first indirect branch.
+  core->reset(core);
+  core->setKeys(core, 0);
+  ResetAudioLocked();
+  ApplySpeedLocked();
+
+  result.ok = true;
+  result.platform = platform_;
+  result.width = static_cast<int>(width_);
+  result.height = static_cast<int>(height_);
+  result.coreBuildId = coreBuildId_;
+  result.title = title;
+  return result;
+}
+
+void EmulatorCore::Close() {
+  Stop();
+  std::lock_guard<std::mutex> lock(coreMutex_);
+  DestroyCoreLocked();
+}
+
+void EmulatorCore::DestroyCoreLocked() {
+  if (!core_) return;
+  core_->clearCoreCallbacks(core_);
+  // Config must be released before deinit: deinit frees the board the config
+  // was attached to.
+  mCoreConfigDeinit(&core_->config);
+  // deinit() tears down the board and frees the core struct; the pointer is
+  // dangling afterwards, so it must not be freed a second time here.
+  core_->deinit(core_);
+  core_ = nullptr;
+  audioLeft_ = nullptr;
+  audioRight_ = nullptr;
+  hasFrame_ = false;
+  ResetAudioLocked();
+}
+
+void EmulatorCore::Start() {
+  if (core_ == nullptr) return;
+  if (running_.exchange(true, std::memory_order_acq_rel)) return;
+  stopRequested_.store(false, std::memory_order_release);
+  thread_ = std::thread(&EmulatorCore::RunLoop, this);
+}
+
+void EmulatorCore::Stop() {
+  if (!running_.exchange(false, std::memory_order_acq_rel)) {
+    if (thread_.joinable()) thread_.join();
+    return;
+  }
+  stopRequested_.store(true, std::memory_order_release);
+  if (thread_.joinable()) thread_.join();
+}
+
+void EmulatorCore::SetSpeed(int speed) {
+  if (speed != 1 && speed != 2 && speed != 4) speed = 1;
+  speed_.store(speed, std::memory_order_release);
+  // Samples buffered at the old rate would play back as a pitch jump.
+  std::lock_guard<std::mutex> lock(audioMutex_);
+  ResetAudioLocked();
+}
+
+void EmulatorCore::ApplySpeedLocked() {
+  if (!core_) return;
+  const bool isGba = platform_ == PLATFORM_GBA;
+  size_t internal = isGba ? audioSamplesPerFrame_ * 2 : kGBInternalSamples;
+  internal = std::min(internal, kMaxInternalSamples);
+  core_->setAudioBufferSize(core_, internal);
+}
+
+void EmulatorCore::SetMuted(bool muted) {
+  muted_.store(muted, std::memory_order_release);
+  if (muted) {
+    std::lock_guard<std::mutex> lock(audioMutex_);
+    ResetAudioLocked();
+  }
+}
+
+void EmulatorCore::SetInput(uint32_t mask) {
+  input_.store(mask, std::memory_order_release);
+}
+
+void EmulatorCore::ResetAudioLocked() {
+  audioRead_.store(0, std::memory_order_release);
+  audioWrite_.store(0, std::memory_order_release);
+}
+
+void EmulatorCore::PushSampleLocked(int16_t left, int16_t right) {
+  const size_t write = audioWrite_.load(std::memory_order_relaxed);
+  const size_t next = (write + 2) % kAudioRingSamples;
+  const size_t read = audioRead_.load(std::memory_order_acquire);
+  if (next == read) {
+    // Ring full: drop the oldest frame so the audio callback never stalls.
+    audioRead_.store((read + 2) % kAudioRingSamples, std::memory_order_release);
+    audioUnderruns_.fetch_add(1, std::memory_order_relaxed);
+  }
+  audioRing_[write] = left;
+  audioRing_[(write + 1) % kAudioRingSamples] = right;
+  audioWrite_.store(next, std::memory_order_release);
+}
+
+size_t EmulatorCore::ReadAudio(int16_t* out, size_t frames) {
+  if (muted_.load(std::memory_order_acquire)) {
+    std::memset(out, 0, frames * 2 * sizeof(int16_t));
+    return frames;
+  }
+  std::lock_guard<std::mutex> lock(audioMutex_);
+  size_t read = audioRead_.load(std::memory_order_relaxed);
+  const size_t write = audioWrite_.load(std::memory_order_acquire);
+  size_t produced = 0;
+  while (produced < frames && read != write) {
+    out[produced * 2] = audioRing_[read];
+    out[produced * 2 + 1] = audioRing_[(read + 1) % kAudioRingSamples];
+    read = (read + 2) % kAudioRingSamples;
+    ++produced;
+  }
+  audioRead_.store(read, std::memory_order_release);
+  if (produced < frames) {
+    std::memset(out + produced * 2, 0, (frames - produced) * 2 * sizeof(int16_t));
+    audioUnderruns_.fetch_add(1, std::memory_order_relaxed);
+  }
+  return produced;
+}
+
+void EmulatorCore::OnVideoFrame(const void* buffer, size_t stride) {
+  if (!buffer) return;
+  const auto* src = static_cast<const uint16_t*>(buffer);
+  std::lock_guard<std::mutex> lock(frameMutex_);
+  const size_t copyWidth = std::min<size_t>(width_, stride);
+  for (unsigned y = 0; y < height_; ++y) {
+    std::memcpy(frameBuffer_.data() + static_cast<size_t>(y) * kFrameStride,
+                src + static_cast<size_t>(y) * stride, copyWidth * sizeof(uint16_t));
+  }
+  hasFrame_ = true;
+  ++frameSequence_;
+}
+
+void EmulatorCore::OnAudioBuffer(blip_t* left, blip_t* right) {
+  if (!left || !right) return;
+  const int avail = blip_samples_avail(left);
+  if (avail <= 0) return;
+  static thread_local std::vector<int16_t> scratch;
+  scratch.resize(static_cast<size_t>(avail) * 2);
+  const int gotLeft = blip_read_samples(left, scratch.data(), avail, 1);
+  const int gotRight = blip_read_samples(right, scratch.data() + 1, avail, 1);
+  const int frames = std::min(gotLeft, gotRight);
+  if (frames <= 0) return;
+  std::lock_guard<std::mutex> lock(audioMutex_);
+  for (int i = 0; i < frames; ++i) {
+    PushSampleLocked(scratch[static_cast<size_t>(i) * 2],
+                     scratch[static_cast<size_t>(i) * 2 + 1]);
+  }
+}
+
+bool EmulatorCore::CopyLatestFrame(std::vector<uint16_t>* out, unsigned* width,
+                                   unsigned* height, uint64_t* sequence) {
+  std::lock_guard<std::mutex> lock(frameMutex_);
+  if (!hasFrame_) return false;
+  out->resize(static_cast<size_t>(width_) * height_);
+  for (unsigned y = 0; y < height_; ++y) {
+    std::memcpy(out->data() + static_cast<size_t>(y) * width_,
+                frameBuffer_.data() + static_cast<size_t>(y) * kFrameStride,
+                width_ * sizeof(uint16_t));
+  }
+  *width = width_;
+  *height = height_;
+  *sequence = frameSequence_;
+  return true;
+}
+
+bool EmulatorCore::SnapshotBattery(std::vector<uint8_t>* out) {
+  std::lock_guard<std::mutex> lock(coreMutex_);
+  if (!core_ || !core_->savedataClone) return false;
+  void* sram = nullptr;
+  const size_t size = core_->savedataClone(core_, &sram);
+  if (size == 0 || !sram) {
+    if (sram) free(sram);
+    return false;
+  }
+  out->assign(static_cast<uint8_t*>(sram), static_cast<uint8_t*>(sram) + size);
+  free(sram);
+  return true;
+}
+
+bool EmulatorCore::LoadBattery(const std::vector<uint8_t>& bytes) {
+  std::lock_guard<std::mutex> lock(coreMutex_);
+  if (!core_ || !core_->savedataRestore || bytes.empty()) return false;
+  return core_->savedataRestore(core_, bytes.data(), bytes.size(), true);
+}
+
+StateResult EmulatorCore::CaptureState() {
+  StateResult result;
+  std::lock_guard<std::mutex> lock(coreMutex_);
+  if (!core_) {
+    result.error = "no_session";
+    return result;
+  }
+  const size_t size = core_->stateSize(core_);
+  if (size == 0) {
+    result.error = "state_unsupported";
+    return result;
+  }
+  result.payload.resize(size);
+  if (!core_->saveState(core_, result.payload.data())) {
+    result.payload.clear();
+    result.error = "state_save_failed";
+    return result;
+  }
+  result.ok = true;
+  return result;
+}
+
+bool EmulatorCore::RestoreState(const std::vector<uint8_t>& payload, std::string* error) {
+  std::lock_guard<std::mutex> lock(coreMutex_);
+  if (!core_) {
+    if (error) *error = "no_session";
+    return false;
+  }
+  const size_t expected = core_->stateSize(core_);
+  if (expected != 0 && payload.size() != expected) {
+    if (error) *error = "state_size_mismatch";
+    return false;
+  }
+  if (!core_->loadState(core_, payload.data())) {
+    if (error) *error = "state_load_failed";
+    return false;
+  }
+  batteryDirty_.store(true, std::memory_order_release);
+  return true;
+}
+
+void EmulatorCore::RunLoop() {
+  const int64_t frameNsBase = 1000000000LL / 60;
+  auto clock = []() {
+    return std::chrono::duration_cast<std::chrono::nanoseconds>(
+               std::chrono::steady_clock::now().time_since_epoch())
+        .count();
+  };
+  int64_t nextFrame = clock();
+
+  while (!stopRequested_.load(std::memory_order_acquire)) {
+    const int speed = speed_.load(std::memory_order_acquire);
+    {
+      std::lock_guard<std::mutex> lock(coreMutex_);
+      if (!core_) break;
+      core_->setKeys(core_, ToCoreKeys(input_.load(std::memory_order_acquire),
+                                       platform_ == PLATFORM_GBA));
+      // The core posts video and audio from inside runFrame via mAVStream.
+      core_->runFrame(core_);
+    }
+
+    const int64_t now = clock();
+    nextFrame += frameNsBase / speed;
+    if (nextFrame > now) {
+      std::this_thread::sleep_for(std::chrono::nanoseconds(nextFrame - now));
+    } else if (now - nextFrame > 250000000LL) {
+      nextFrame = now;  // fell too far behind; resync instead of catching up
+    }
+  }
+}
+
+}  // namespace gbastudio

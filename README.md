@@ -63,6 +63,14 @@
 
 > 注：由于 node-mgba 的 Windows shim 使用 ANSI 路径 API，所有存档路径都在 ASCII 数据目录内，与 ROM 所在的（可能是中文的）路径解耦。
 
+## 安卓版
+
+手机端在同仓库的 `android/` 目录下，独立的 Compose + JNI 工程，复用同一份 mGBA 核心。界面中英双语，跟随系统语言或应用内切换；按键是浮在画面上的半透明拇指布局，不占用画面区域。
+
+- 构建：`cd android && gradlew.bat :app:assembleArm64Debug`（真机）或 `:app:assembleEmulatorDebug`（模拟器，应用 ID 带 `.emulator` 后缀）
+- 产物：`android/app/build/outputs/apk/arm64/debug/app-arm64-debug.apk`
+- 设计、目录结构与验收记录见 [安卓设计](docs/ANDROID_DESIGN.md) 和 [安卓验收](android/docs/ACCEPTANCE.md)
+
 ## 开发
 
 ```bash
