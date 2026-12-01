@@ -27,7 +27,7 @@ Phone APK: `app/build/outputs/apk/arm64/debug/app-arm64-debug.apk`
 
 Emulator APK: `app/build/outputs/apk/emulator/debug/app-emulator-debug.apk`
 63,688,033 bytes, SHA-256
-`a4677995c23731f676edfe0fd25e4f11a8f69fa2b208565701217515fda39a08`.
+`e69cdc20e2f85aa7e5533147fa703e4df63ffec89b1ed0c2122a500cc2152c41`.
 
 Both are signed with the standard Android debug key
 (`CN=Android Debug, O=Android, C=US`, certificate SHA-256
