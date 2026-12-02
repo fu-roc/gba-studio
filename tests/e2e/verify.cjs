@@ -492,6 +492,24 @@ async function main() {
   await wait(400);
   check('存档面板显示槽位已占用', await ev(`document.querySelector('[data-act=load][data-slot="1"]')?.disabled === false`));
 
+  // 覆盖已有存档要先确认，手滑一下就丢进度太伤了
+  await click('[data-act=save][data-slot="1"]');
+  await wait(200);
+  check('覆盖已有存档前先弹确认', await ev('!!document.querySelector("[data-testid=save-confirm]")'));
+  check('确认时还没有写盘', await ev('document.querySelector("[data-act=confirm-save]")?.dataset.slot === "1"'));
+  await click('[data-act=cancel-save][data-slot="1"]');
+  await wait(150);
+  check('取消后确认条收起', await ev('!document.querySelector("[data-testid=save-confirm]")'));
+  await click('[data-act=save][data-slot="1"]');
+  await wait(150);
+  await click('[data-act=confirm-save][data-slot="1"]');
+  await wait(400);
+  check('确认后才真正覆盖存档', await ev('!document.querySelector("[data-testid=save-confirm]")') && await ev(`document.querySelector('.toast.show')?.textContent?.includes('1')`));
+  // 空槽不需要确认，直接存
+  await click('[data-act=save][data-slot="3"]');
+  await wait(400);
+  check('空槽直接存档不弹确认', await ev('!document.querySelector("[data-testid=save-confirm]")'));
+
   // === 9. 设置：双语 / 更新 / 高级层 ===
   await openPanel('settings');
   check('设置面板可打开', await ev('!!document.querySelector("[data-testid=language]")'));
