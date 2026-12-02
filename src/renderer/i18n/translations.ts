@@ -105,6 +105,7 @@ export const strings = {
   'save.exportFail': { 'zh-CN': '导出失败', 'en-US': 'Export failed' },
   'save.importFail': { 'zh-CN': '导入失败', 'en-US': 'Import failed' },
   'save.overwriteHint': { 'zh-CN': '这个槽已有存档，覆盖后无法恢复', 'en-US': 'This slot already has a save. Overwriting cannot be undone.' },
+  'save.loadHint': { 'zh-CN': '读档会丢掉上次存档之后的进度', 'en-US': 'Loading discards progress since the last save.' },
   'save.overwrite': { 'zh-CN': '覆盖', 'en-US': 'Overwrite' },
   'save.cancel': { 'zh-CN': '取消', 'en-US': 'Cancel' },
   'save.needRom': { 'zh-CN': '加载游戏后才能使用存档槽', 'en-US': 'Load a game to use save slots' },

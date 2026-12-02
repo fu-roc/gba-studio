@@ -510,6 +510,20 @@ async function main() {
   await wait(400);
   check('空槽直接存档不弹确认', await ev('!document.querySelector("[data-testid=save-confirm]")'));
 
+  // 读档同样要确认：会把上次存档之后的进度丢掉
+  await click('[data-act=load][data-slot="1"]');
+  await wait(200);
+  check('读档前先弹确认', await ev('!!document.querySelector("[data-testid=load-confirm]")'));
+  check('读档确认用的是读档文案', await ev('document.querySelector("[data-testid=load-confirm] span")?.textContent?.includes("进度")'));
+  await click('[data-act=cancel-save][data-slot="1"]');
+  await wait(150);
+  check('取消读档后确认条收起', await ev('!document.querySelector("[data-testid=load-confirm]")'));
+  await click('[data-act=load][data-slot="1"]');
+  await wait(150);
+  await click('[data-act=confirm-load][data-slot="1"]');
+  await wait(400);
+  check('确认后才真正读档', await ev('!document.querySelector("[data-testid=load-confirm]")') && await ev("document.querySelector('.toast.show')?.textContent?.includes('1')"));
+
   // === 9. 设置：双语 / 更新 / 高级层 ===
   await openPanel('settings');
   check('设置面板可打开', await ev('!!document.querySelector("[data-testid=language]")'));
