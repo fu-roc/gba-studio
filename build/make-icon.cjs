@@ -1,4 +1,4 @@
-/* 从 SVG 生成多尺寸 PNG 与 Windows ICO */
+/* 从 SVG 生成多尺寸 Windows ICO */
 const sharp = require('sharp');
 const fs = require('node:fs');
 const path = require('node:path');
@@ -8,13 +8,6 @@ const svgPath = path.join(buildDir, 'icon.svg');
 const svg = fs.readFileSync(svgPath);
 
 (async () => {
-  // PNG 尺寸（应用图标 + tray）
-  for (const size of [16, 32, 48, 64, 128, 256, 512]) {
-    await sharp(svg).resize(size, size).png().toFile(path.join(buildDir, `icon-${size}.png`));
-  }
-  // 主图标
-  await sharp(svg).resize(256, 256).png().toFile(path.join(buildDir, 'icon.png'));
-
   // Windows ICO：把多个尺寸的 PNG 打包成 ICO 容器
   const sizes = [16, 32, 48, 64, 128, 256];
   const images = [];
@@ -24,7 +17,7 @@ const svg = fs.readFileSync(svgPath);
   }
   const ico = buildIco(images);
   fs.writeFileSync(path.join(buildDir, 'icon.ico'), ico);
-  console.log('图标生成完成: icon.png, icon.ico, icon-{16..512}.png');
+  console.log('已生成 icon.ico');
 })();
 
 function buildIco(images) {

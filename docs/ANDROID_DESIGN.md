@@ -101,7 +101,6 @@ android/
   build.gradle.kts
   gradlew / gradlew.bat
   gradle/                           wrapper 与依赖版本目录
-  third_party/                      上游源码引用、锁定 commit、许可证
   app/
     build.gradle.kts
     src/main/
@@ -274,4 +273,4 @@ files/library/saves/<romSha256>/slot-1.state … slot-4.state
 | 进程存活时旋转、锁屏、打开音频占用应用再返回 | 前台可以从同一会话继续，旧按键、旧音频、过期 Surface 无残留 |
 | 强杀、重新打开应用 | 默认回到库。最近游玩可重开 ROM，读取已提交电池档。手动即时档可选 |
 
-记录目录建议使用 `android/README.md`、`android/third_party/` 和 `android/docs/ACCEPTANCE.md`。每张任务卡的交接记录应包含当前构建命令、可运行入口、完成条件的证据和下一项依赖。桌面回归运行 `npm.cmd test`、`npm.cmd run typecheck` 与 `npm.cmd run lint`。
+构建与上游依赖说明见 `android/README.md`，验证结果见 `android/docs/ACCEPTANCE.md`。桌面回归运行 `npm.cmd test`、`npm.cmd run typecheck` 与 `npm.cmd run lint`。

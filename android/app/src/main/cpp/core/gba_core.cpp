@@ -1,5 +1,5 @@
 // GBA Studio Android - mGBA-backed emulation core.
-// Upstream: mGBA 0.11 (MPL-2.0); see third_party/mgba/.
+// Upstream: mGBA 0.11 (MPL-2.0). The revision is pinned in CMakeLists.txt.
 //
 // Threading contract: the core struct is only touched by the emulation thread
 // or by control calls holding coreMutex_. Frames and audio are published

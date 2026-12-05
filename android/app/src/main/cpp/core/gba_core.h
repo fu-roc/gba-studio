@@ -1,5 +1,5 @@
 // GBA Studio Android - mGBA-backed emulation core facade.
-// Upstream: mGBA 0.11 (MPL-2.0). See third_party/mgba/ for provenance.
+// Upstream: mGBA 0.11 (MPL-2.0). The revision is pinned in CMakeLists.txt.
 #pragma once
 
 #include <atomic>

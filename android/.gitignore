@@ -1,9 +1,12 @@
 # Gradle / Android build output
 .gradle/
+.kotlin/
 build/
 local.properties
 .cxx/
 captures/
+*.apk
+*.aab
 
 # IDE
 .idea/

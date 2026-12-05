@@ -8,8 +8,19 @@ set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_C_STANDARD 11)
 
-# cpp -> main -> src -> app -> android, then third_party.
-set(THIRD_PARTY "${CMAKE_CURRENT_SOURCE_DIR}/../../../../third_party")
+include(FetchContent)
+
+# Keep these revisions aligned with the core and audio versions used by the app.
+FetchContent_Declare(mgba
+    URL https://codeload.github.com/mgba-emu/mgba/tar.gz/134f58970928c8459f628e931f8ce00e70c4912f
+    DOWNLOAD_NAME mgba-134f589.tar.gz
+    URL_HASH SHA256=244dc76c2c593acaf4c6dba474910f5725221faa9b799d23ea7f6ffb64dbd571
+    TLS_VERIFY ON)
+FetchContent_Declare(oboe
+    URL https://codeload.github.com/google/oboe/tar.gz/03242e9ef9495e418e6ae83954d239dc9193ec5c
+    DOWNLOAD_NAME oboe-1.9.0.tar.gz
+    URL_HASH SHA256=441ff733bbb90059f12b5e299431c795e65d1635b1d59057eff2629230ab7305
+    TLS_VERIFY ON)
 
 # ---------------------------------------------------------------------------
 # mGBA core
@@ -42,12 +53,7 @@ set(USE_PNG OFF CACHE BOOL "" FORCE)
 set(USE_SQLITE3 OFF CACHE BOOL "" FORCE)
 
 add_definitions(-DCOLOR_16_BIT -DCOLOR_5_6_5)
-add_subdirectory(${THIRD_PARTY}/mgba mgba)
-
-# ---------------------------------------------------------------------------
-# Oboe
-# ---------------------------------------------------------------------------
-add_subdirectory(${THIRD_PARTY}/oboe oboe)
+FetchContent_MakeAvailable(mgba oboe)
 
 # ---------------------------------------------------------------------------
 # Our library
@@ -58,11 +64,7 @@ add_library(gbastudio SHARED
     audio/audio_output.cpp
     jni/jni_bridge.cpp)
 
-target_include_directories(gbastudio PRIVATE
-    ${CMAKE_CURRENT_SOURCE_DIR}
-    ${THIRD_PARTY}/mgba/include
-    # Generated headers (mgba/flags.h, mgba/version.h) live in the build tree.
-    ${CMAKE_CURRENT_BINARY_DIR}/mgba/include)
+target_include_directories(gbastudio PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
 
 target_link_libraries(gbastudio
     mgba

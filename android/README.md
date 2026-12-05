@@ -36,9 +36,6 @@ android/
         audio/audio_output.*      Oboe stream fed by the core's audio callback
         jni/jni_bridge.cpp        the com.gbastudio.android.session.NativeBridge surface
       res/                        English default + values-zh-rCN
-  third_party/
-    mgba/                         mGBA 0.11 development revision (MPL-2.0)
-    oboe/                         Oboe 1.9.0 (Apache-2.0)
   docs/ACCEPTANCE.md              what "done" means for this port
 ```
 
@@ -52,8 +49,8 @@ approval, confirm it on the phone.
 
 Requirements: JDK 17+, Android SDK with platform 34, build-tools 34.0.0,
 NDK 26.1.10909125 and CMake 3.22.1, all reachable through `ANDROID_HOME`
-(or a `local.properties` `sdk.dir`). Gradle Wrapper downloads the verified
-Gradle distribution on first use. Gradle also resolves Maven dependencies.
+(or a `local.properties` `sdk.dir`). The first build needs network access to
+download Gradle, Maven dependencies and the two native source archives.
 
 ```bash
 # phone build -> app/build/outputs/apk/arm64/debug/app-arm64-debug.apk
@@ -66,16 +63,10 @@ Gradle distribution on first use. Gradle also resolves Maven dependencies.
 ./gradlew :app:assembleArm64Release :app:assembleEmulatorRelease
 ```
 
-The Gradle wrapper downloads its distribution from a Tencent mirror
-(`gradle/wrapper/gradle-wrapper.properties`), because `services.gradle.org`
-redirects to GitHub, which is unreachable on some networks. Point it back at
-`https\://services.gradle.org/distributions/gradle-8.13-bin.zip` if that mirror
-is not appropriate for you. Re-running `gradle wrapper` rewrites the URL, so
-re-apply the edit if you regenerate the wrapper.
-
-The first build compiles the whole mGBA core, so expect several minutes; later
-builds are incremental. `./gradlew :app:externalNativeBuildCleanArm64Debug`
-forces the native half to rebuild.
+CMake downloads the pinned mGBA and Oboe source archives from GitHub, verifies
+their SHA-256 digests, and caches them in the Android native build directories.
+The first build compiles both libraries. Later builds can reuse the downloads
+and compiled objects. [Native dependency configuration](app/src/main/cpp/CMakeLists.txt)
 
 ## Interface
 
@@ -227,6 +218,12 @@ Use **Sync save** in the GBA game card menu to transfer an in-game save over the
 
 ## ROMs and licensing
 
-No ROM is bundled, and none can be: the library only ever contains files the
-player imports. The repository license and the mGBA MPL-2.0 terms are available
-in `../LICENSE` and `third_party/mgba/LICENSE`.
+The library contains the game files imported by the player. [Project license](../LICENSE)
+
+- **mGBA** builds from the pinned development revision that supports GBA
+  savestate format 11, which GBA Studio for Windows writes with node-mgba 0.3.2.
+  [mGBA source](https://github.com/mgba-emu/mgba/tree/134f58970928c8459f628e931f8ce00e70c4912f) ·
+  [MPL-2.0 license](https://github.com/mgba-emu/mgba/blob/134f58970928c8459f628e931f8ce00e70c4912f/LICENSE)
+- **Oboe** 1.9.0 provides the native audio output.
+  [Oboe source](https://github.com/google/oboe/tree/03242e9ef9495e418e6ae83954d239dc9193ec5c) ·
+  [Apache-2.0 license](https://github.com/google/oboe/blob/03242e9ef9495e418e6ae83954d239dc9193ec5c/LICENSE)

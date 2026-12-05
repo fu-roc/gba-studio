@@ -6,6 +6,10 @@ dist/
 release/
 release2/
 out/
+/build/icon.png
+/build/icon-*.png
+*.exe
+*.msi
 
 # 日志与临时文件
 *.log
@@ -29,9 +33,7 @@ npm-debug.log*
 Thumbs.db
 
 # 便携模式运行时数据
-data/
-!/android/app/src/main/java/com/gbastudio/android/data/
-!/android/app/src/test/java/com/gbastudio/android/data/
+/data/
 portable
 
 # 评审 / 调试留下的临时目录
