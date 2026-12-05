@@ -6,6 +6,7 @@ import com.gbastudio.android.data.AppDatabase
 import com.gbastudio.android.data.GameDao
 import com.gbastudio.android.data.GameRepository
 import com.gbastudio.android.data.RomImporter
+import com.gbastudio.android.data.SaveSyncClient
 import com.gbastudio.android.data.StoragePaths
 import com.gbastudio.android.session.SessionController
 
@@ -25,10 +26,12 @@ class GbaStudioApp : Application() {
 }
 
 class AppContainer(context: Context) {
+    val contentResolver = context.contentResolver
     val storage = StoragePaths(context)
     val database: AppDatabase = AppDatabase.get(context)
     val gameDao: GameDao = database.gameDao()
     val importer = RomImporter(context, storage, gameDao)
     val gameRepository = GameRepository(gameDao, storage)
     val session = SessionController(storage)
+    val saveSync = SaveSyncClient(context)
 }

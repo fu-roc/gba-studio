@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import { useEffect, useState } from 'react';
 import { useI18n, type Lang } from '../../i18n';
 import { api } from '../../hooks/useApi';
 import type { AppSettings, ThemeMode, UpdateState } from '../../../shared/types';
@@ -12,7 +12,7 @@ interface Props {
 export function SettingsPanel({ settings, onSettings }: Props) {
   const { t } = useI18n();
   const [version, setVersion] = useState('');
-  const [dataDir, setDataDir] = useState<{ path: string; portable: boolean } | null>(null);
+  const [dataDir, setDataDir] = useState<{ path: string } | null>(null);
   const [update, setUpdate] = useState<UpdateState>({ status: 'idle' });
 
   useEffect(() => {
@@ -37,8 +37,8 @@ export function SettingsPanel({ settings, onSettings }: Props) {
 
   return (
     <>
-      <div className="panel-head"><h2>{t('settings.title')}</h2><p>{t('settings.subtitle')}</p></div>
-      <div className="panel-body">
+      <div className="panel-head"><h1>{t('settings.title')}</h1></div>
+      <div className="panel-body preferences-grid">
         <div className="group">
           <div className="group-title">{t('settings.language')}</div>
           <select value={settings.language} onChange={(e) => onSettings({ language: e.target.value as Lang })} data-testid="language">
@@ -72,10 +72,10 @@ export function SettingsPanel({ settings, onSettings }: Props) {
             onChange={(e) => onSettings({ advancedMode: e.target.checked })} data-testid="advanced-mode" /> {t('settings.advancedMode')}</label>
         </div>
 
-        <div className="group">
+        <div className="group settings-about">
           <div className="group-title">{t('settings.about')}</div>
           <div className="kv"><span>{t('settings.version')}</span><span>v{version}</span></div>
-          <div className="kv"><span>{t('settings.dataDir')}</span><span title={dataDir?.path}>{dataDir?.portable ? t('settings.portable') : t('settings.installed')}</span></div>
+          <div className="kv"><span>{t('settings.dataDir')}</span><span title={dataDir?.path}>{dataDir?.path}</span></div>
           <div className="kv"><span>{t('settings.license')}</span><span>MIT</span></div>
           <button className="btn" style={{ marginTop: 10 }} onClick={() => void api.checkUpdates().then(setUpdate)} data-testid="check-updates">
             <IconDownload size={15} /> {t('settings.checkUpdate')}

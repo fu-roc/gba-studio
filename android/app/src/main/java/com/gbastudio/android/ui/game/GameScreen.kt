@@ -1,5 +1,12 @@
 package com.gbastudio.android.ui.game
 
+import androidx.activity.compose.rememberLauncherForActivityResult
+import com.journeyapps.barcodescanner.ScanContract
+import com.journeyapps.barcodescanner.ScanOptions
+
+import androidx.activity.compose.BackHandler
+import androidx.compose.runtime.saveable.rememberSaveable
+
 import android.content.Context
 import android.media.AudioManager
 import android.view.ViewGroup
@@ -19,11 +26,9 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
-import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -31,17 +36,17 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Sync
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -51,6 +56,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
@@ -64,12 +70,12 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
-import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.input.pointer.PointerId
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.LocalView
+import android.view.HapticFeedbackConstants
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -92,9 +98,11 @@ import com.gbastudio.android.ui.theme.StageDeck
 import kotlinx.coroutines.delay
 import java.text.DateFormat
 import java.util.Date
+import kotlin.math.roundToInt
 
 @Composable
 fun GameRoute(
+    buttonVibration: Boolean,
     container: AppContainer,
     sha256: String,
     onExit: () -> Unit,
@@ -106,36 +114,59 @@ fun GameRoute(
     val session by viewModel.session.collectAsStateWithLifecycle()
     val game by viewModel.game.collectAsStateWithLifecycle()
     val menuOpen by viewModel.menuOpen.collectAsStateWithLifecycle()
+    var editingLayout by remember { mutableStateOf(false) }
     val slots by viewModel.slots.collectAsStateWithLifecycle()
     val busy by viewModel.busy.collectAsStateWithLifecycle()
     val notice by viewModel.notice.collectAsStateWithLifecycle()
+    val exitBlocked by viewModel.exitBlocked.collectAsStateWithLifecycle()
+    val slotSync by viewModel.slotSync.collectAsStateWithLifecycle()
+    val scanPrompt = stringResource(R.string.sync_scan_prompt)
+    val scanner = rememberLauncherForActivityResult(ScanContract()) { result ->
+        result.contents?.let(viewModel::syncSlotFromQr)
+    }
 
     val context = LocalContext.current
-    // Audio focus is a hint to the session: losing it must silence the core but
-    // must not stop emulation.
     DisposableEffect(Unit) {
         val audio = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
         val listener = AudioManager.OnAudioFocusChangeListener { focused ->
             viewModel.setAudioFocus(focused == AudioManager.AUDIOFOCUS_GAIN)
         }
-        audio.requestAudioFocus(listener, AudioManager.STREAM_MUSIC, AudioManager.AUDIOFOCUS_GAIN)
+        val request = android.media.AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
+            .setAudioAttributes(android.media.AudioAttributes.Builder()
+                .setUsage(android.media.AudioAttributes.USAGE_GAME)
+                .setContentType(android.media.AudioAttributes.CONTENT_TYPE_MUSIC)
+                .build())
+            .setWillPauseWhenDucked(true)
+            .setOnAudioFocusChangeListener(listener)
+            .build()
+        viewModel.setAudioFocus(audio.requestAudioFocus(request) == AudioManager.AUDIOFOCUS_REQUEST_GRANTED)
         onDispose {
-            audio.abandonAudioFocus(listener)
-            viewModel.shutdown()
+            audio.abandonAudioFocusRequest(request)
         }
     }
 
     LaunchedEffect(notice) {
-        if (notice != null) {
+        if (notice != null && notice != "rom_missing") {
             delay(2_000)
             viewModel.consumeNotice()
         }
     }
 
+    BackHandler(enabled = session.state == SessionState.RUNNING || session.state == SessionState.PAUSED) {
+        if (!busy) {
+            if (editingLayout) editingLayout = false
+            else if (menuOpen) viewModel.closeMenu(true) else viewModel.openMenu()
+        }
+    }
+
     GameScreen(
+        buttonVibration = buttonVibration,
         title = game?.displayName ?: stringResource(R.string.game_loading),
-        session = session,
+        session = if (notice == "rom_missing") session.copy(state = SessionState.FAILED) else session,
         menuOpen = menuOpen,
+        editingLayout = editingLayout,
+        onEditLayout = { editingLayout = true },
+        onFinishLayout = { editingLayout = false },
         slots = slots,
         busy = busy,
         notice = notice,
@@ -149,15 +180,68 @@ fun GameRoute(
         onMuted = viewModel::setMuted,
         onSave = viewModel::saveState,
         onLoad = viewModel::loadState,
-        onExit = onExit,
+        onSync = viewModel::selectSlotSync,
+        onExit = { viewModel.exit(onExited = onExit) },
     )
+    slotSync?.let { selection ->
+        AlertDialog(
+            onDismissRequest = viewModel::cancelSlotSync,
+            title = { Text(stringResource(R.string.state_sync_title, selection.slot)) },
+            text = {
+                Text(stringResource(when {
+                    busy -> R.string.state_sync_wait
+                    selection.confirmReplace -> R.string.state_sync_confirm
+                    else -> R.string.state_sync_hint
+                }))
+            },
+            confirmButton = {
+                TextButton(enabled = !busy, onClick = {
+                    if (selection.confirmReplace) viewModel.confirmSlotSync()
+                    else scanner.launch(ScanOptions().apply {
+                        setDesiredBarcodeFormats(ScanOptions.QR_CODE)
+                        setPrompt(scanPrompt)
+                        setBeepEnabled(false)
+                        setOrientationLocked(false)
+                    })
+                }) {
+                    Text(stringResource(if (selection.confirmReplace) R.string.menu_overwrite_action else R.string.sync_scan))
+                }
+            },
+            dismissButton = {
+                TextButton(enabled = !busy, onClick = viewModel::cancelSlotSync) {
+                    Text(stringResource(R.string.action_cancel))
+                }
+            },
+        )
+    }
+    if (exitBlocked) {
+        AlertDialog(
+            onDismissRequest = viewModel::dismissExitBlocked,
+            title = { Text(stringResource(R.string.menu_exit_failed)) },
+            text = { Text(stringResource(R.string.menu_exit_failed_body)) },
+            confirmButton = {
+                TextButton(onClick = { viewModel.exit(onExited = onExit) }) {
+                    Text(stringResource(R.string.menu_retry))
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { viewModel.exit(discardUnsaved = true, onExited = onExit) }) {
+                    Text(stringResource(R.string.menu_exit_without_save))
+                }
+            },
+        )
+    }
 }
 
 @Composable
 fun GameScreen(
+    buttonVibration: Boolean,
     title: String,
     session: com.gbastudio.android.session.SessionUiState,
     menuOpen: Boolean,
+    editingLayout: Boolean,
+    onEditLayout: () -> Unit,
+    onFinishLayout: () -> Unit,
     slots: Map<Int, SlotInfo>,
     busy: Boolean,
     notice: String?,
@@ -171,10 +255,20 @@ fun GameScreen(
     onMuted: (Boolean) -> Unit,
     onSave: (Int) -> Unit,
     onLoad: (Int) -> Unit,
+    onSync: (Int) -> Unit,
     onExit: () -> Unit,
 ) {
     // While the menu is open the touch pad is released so no button stays held.
-    val touchEnabled = !menuOpen && session.state == SessionState.RUNNING
+    val touchEnabled = !menuOpen && !editingLayout && session.state == SessionState.RUNNING
+    val context = LocalContext.current
+    val layoutPrefs = remember(context) { context.getSharedPreferences("game_layout", Context.MODE_PRIVATE) }
+    val savedLayouts = remember(layoutPrefs) {
+        mutableStateMapOf(
+            false to layoutPrefs.readGameLayout(false),
+            true to layoutPrefs.readGameLayout(true),
+        )
+    }
+    val draftLayouts = remember(editingLayout) { mutableStateMapOf<Boolean, GameLayout>() }
     // The core reports its own picture size; the surface is laid out to exactly
     // that rectangle so the chrome never sits on top of the image.
     val ratio = if (session.height > 0) session.width.toFloat() / session.height else 3f / 2f
@@ -188,6 +282,7 @@ fun GameScreen(
                 ),
         ) {
             val landscape = maxWidth > maxHeight
+            val layout = draftLayouts[landscape] ?: savedLayouts.getValue(landscape)
             // The picture is full-bleed and the pads float on top of it, the way a
             // phone is actually held: both thumbs live at the bottom corners of the
             // glass, not in a column down one side.
@@ -211,6 +306,7 @@ fun GameScreen(
                     alignTop = false,
                     state = session.state,
                     ratio = ratio,
+                    screenScale = layout.screenScale,
                     onSurfaceReady = onSurfaceReady,
                     onSurfaceLost = onSurfaceLost,
                     onPadMask = onGamepadMask,
@@ -219,22 +315,48 @@ fun GameScreen(
                 // The pads are hidden, not just disabled, while the menu is up:
                 // dimmed circles peeking out from under the dialog read as
                 // leftover chrome rather than as a modal.
-                if (!menuOpen) {
+                if (!menuOpen || editingLayout) {
                     Controls(
+                        buttonVibration = buttonVibration,
                         enabled = touchEnabled,
                         onMask = onTouchMask,
                         landscape = landscape,
+                        editing = editingLayout,
+                        layout = layout,
+                        onControlMoved = { control, position ->
+                            draftLayouts[landscape] = (draftLayouts[landscape] ?: layout).let {
+                                it.copy(positions = it.positions + (control to position))
+                            }
+                        },
                         modifier = Modifier.fillMaxSize(),
                     )
                 }
-                TopBar(
+                if (editingLayout) {
+                    LayoutEditor(
+                        landscape = landscape,
+                        scale = layout.screenScale,
+                        onScale = { scale ->
+                            draftLayouts[landscape] = (draftLayouts[landscape] ?: layout).copy(screenScale = scale)
+                        },
+                        onReset = { draftLayouts[landscape] = GameLayout() },
+                        onCancel = onFinishLayout,
+                        onSave = {
+                            draftLayouts.forEach { (orientation, draft) ->
+                                layoutPrefs.writeGameLayout(orientation, draft)
+                                savedLayouts[orientation] = draft
+                            }
+                            onFinishLayout()
+                        },
+                        modifier = Modifier.align(Alignment.TopCenter),
+                    )
+                } else TopBar(
                     title = title,
                     speed = session.speed,
                     muted = session.muted,
                     landscape = landscape,
                     onOpenMenu = onOpenMenu,
                 )
-                if (notice != null) {
+                if (notice != null && !menuOpen) {
                     Surface(
                         modifier = Modifier
                             .align(Alignment.BottomCenter)
@@ -254,17 +376,21 @@ fun GameScreen(
             }
         }
 
-        if (menuOpen) {
+        if (menuOpen && !editingLayout) {
             PauseMenu(
+                title = title,
                 session = session,
                 slots = slots,
                 busy = busy,
+                notice = notice,
                 onSpeed = onSpeed,
                 onMuted = onMuted,
                 onSave = onSave,
                 onLoad = onLoad,
+                onSync = onSync,
+                onEditLayout = onEditLayout,
                 onResume = { onCloseMenu(true) },
-                onExit = { onCloseMenu(false); onExit() },
+                onExit = onExit,
             )
         }
     }
@@ -278,8 +404,60 @@ private fun noticeText(notice: String): String = when (notice) {
     "state_loaded" -> stringResource(R.string.notice_state_loaded)
     "state_save_failed" -> stringResource(R.string.notice_state_save_failed)
     "state_load_failed" -> stringResource(R.string.notice_state_load_failed)
+    "state_sync_bad_qr" -> stringResource(R.string.state_sync_bad_qr)
+    "state_sync_empty" -> stringResource(R.string.state_sync_empty)
+    "state_sync_failed" -> stringResource(R.string.sync_failed)
+    "state_sync_complete" -> stringResource(R.string.sync_complete)
+    "state_sync_local" -> stringResource(R.string.sync_applied_locally)
+    "state_sync_wrong_rom" -> stringResource(R.string.sync_wrong_game)
+    "state_sync_cancelled" -> stringResource(R.string.sync_not_applied)
     "battery_write_failed" -> stringResource(R.string.notice_battery_failed)
     else -> notice
+}
+
+@Composable
+private fun LayoutEditor(
+    landscape: Boolean,
+    scale: Float,
+    onScale: (Float) -> Unit,
+    onReset: () -> Unit,
+    onCancel: () -> Unit,
+    onSave: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Surface(
+        modifier.padding(horizontal = 12.dp, vertical = 6.dp).widthIn(max = 520.dp).fillMaxWidth(),
+        shape = RoundedCornerShape(16.dp),
+        color = StageBezel,
+        contentColor = Color.White,
+        tonalElevation = 4.dp,
+    ) {
+        Column(Modifier.padding(horizontal = 12.dp, vertical = 4.dp)) {
+            Text(
+                stringResource(if (landscape) R.string.layout_landscape else R.string.layout_portrait),
+                style = MaterialTheme.typography.titleSmall,
+            )
+            Text(stringResource(R.string.layout_drag), style = MaterialTheme.typography.bodySmall)
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    stringResource(R.string.layout_screen_size, (scale * 100).roundToInt()),
+                    style = MaterialTheme.typography.bodySmall,
+                )
+                Spacer(Modifier.width(10.dp))
+                Slider(
+                    value = scale,
+                    onValueChange = onScale,
+                    valueRange = GameLayout.MIN_SCALE..1f,
+                    modifier = Modifier.weight(1f),
+                )
+            }
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                TextButton(onClick = onReset) { Text(stringResource(R.string.layout_reset)) }
+                TextButton(onClick = onCancel) { Text(stringResource(R.string.action_cancel)) }
+                TextButton(onClick = onSave) { Text(stringResource(R.string.layout_save)) }
+            }
+        }
+    }
 }
 
 /**
@@ -291,6 +469,7 @@ private fun noticeText(notice: String): String = when (notice) {
 private fun GameStage(
     state: SessionState,
     ratio: Float,
+    screenScale: Float,
     alignTop: Boolean = false,
     onSurfaceReady: (android.view.Surface) -> Unit,
     onSurfaceLost: (android.view.Surface) -> Unit,
@@ -302,7 +481,7 @@ private fun GameStage(
         modifier,
         contentAlignment = if (alignTop) Alignment.TopCenter else Alignment.Center,
     ) {
-        val frameWidth = minOf(maxWidth, maxHeight * ratio)
+        val frameWidth = minOf(maxWidth, maxHeight * ratio) * screenScale
         val frameHeight = frameWidth / ratio
         // A soft bloom so the picture sits in the dark instead of being pasted on.
         Box(
@@ -400,7 +579,7 @@ private fun TopBar(
                 IconButton(onClick = onOpenMenu, modifier = Modifier.size(46.dp)) {
                     Icon(
                         Icons.Filled.Pause,
-                        contentDescription = stringResource(R.string.menu_title),
+                        contentDescription = stringResource(R.string.menu_open),
                         modifier = Modifier.size(20.dp),
                     )
                 }
@@ -426,10 +605,10 @@ private fun TopBar(
                 Modifier.padding(start = 2.dp, end = 10.dp, top = 2.dp, bottom = 2.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                IconButton(onClick = onOpenMenu, modifier = Modifier.size(38.dp)) {
+                IconButton(onClick = onOpenMenu, modifier = Modifier.size(48.dp)) {
                     Icon(
                         Icons.Filled.Pause,
-                        contentDescription = stringResource(R.string.menu_title),
+                        contentDescription = stringResource(R.string.menu_open),
                         modifier = Modifier.size(18.dp),
                     )
                 }
@@ -508,9 +687,13 @@ private fun EmulatorHost(
  */
 @Composable
 private fun Controls(
+    buttonVibration: Boolean,
     enabled: Boolean,
     onMask: (Int) -> Unit,
     landscape: Boolean,
+    editing: Boolean,
+    layout: GameLayout,
+    onControlMoved: (TouchControl, Offset) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     // The cross and the face buttons each read their own pointer stream, so a
@@ -520,11 +703,20 @@ private fun Controls(
     var face by remember { mutableIntStateOf(0) }
     val held = remember { mutableStateListOf<Int>() }
     val latestOnMask by rememberUpdatedState(onMask)
+    val vibrationEnabled by rememberUpdatedState(buttonVibration)
+    val view = LocalView.current
+    var previousMask by remember { mutableIntStateOf(0) }
 
     fun emit() {
         var mask = directions or face
         for (bit in held) mask = mask or bit
-        latestOnMask(InputMask.normalize(mask))
+        val nextMask = InputMask.normalize(mask)
+        val newlyPressed = nextMask and previousMask.inv()
+        previousMask = nextMask
+        latestOnMask(nextMask)
+        if (enabled && vibrationEnabled && newlyPressed != 0) {
+            view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_PRESS)
+        }
     }
 
     DisposableEffect(enabled) {
@@ -532,6 +724,7 @@ private fun Controls(
             held.clear()
             directions = 0
             face = 0
+            previousMask = 0
             latestOnMask(0)
         }
         onDispose { }
@@ -543,131 +736,67 @@ private fun Controls(
     val padSide = if (landscape) 148.dp else 158.dp
     val faceSide = if (landscape) 132.dp else 148.dp
     val edge = if (landscape) 18.dp else 10.dp
-    val centerWidth = if (landscape) 84.dp else 62.dp
-
-    Box(modifier) {
-        DPad(
-            enabled = enabled,
-            held = directions,
-            onDirections = { directions = it; emit() },
-            side = padSide,
-            modifier = Modifier
-                .align(Alignment.BottomStart)
-                .padding(start = edge, bottom = edge),
-        )
-        ActionPad(
-            enabled = enabled,
-            held = face,
-            onFace = { face = it; emit() },
-            side = faceSide,
-            modifier = Modifier
-                .align(Alignment.BottomEnd)
-                .padding(end = edge, bottom = edge),
-        )
-
-        // SELECT/START are tapped once in a while, so they stay between the
-        // thumbs: a stack in the gap upright, a short row in the band sideways.
-        if (landscape) {
-            Row(
-                Modifier
-                    .align(Alignment.BottomCenter)
-                    .padding(bottom = edge),
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
-                PillButton(
-                    label = stringResource(R.string.button_select),
-                    enabled = enabled,
-                    pressed = held.contains(InputMask.SELECT),
-                    onPress = { press(InputMask.SELECT) },
-                    onRelease = { release(InputMask.SELECT) },
-                    wide = true,
-                )
-                PillButton(
-                    label = stringResource(R.string.button_start),
-                    enabled = enabled,
-                    pressed = held.contains(InputMask.START),
-                    onPress = { press(InputMask.START) },
-                    onRelease = { release(InputMask.START) },
-                    wide = true,
-                )
-            }
-        } else {
-            Column(
-                Modifier
-                    .align(Alignment.BottomCenter)
-                    .padding(bottom = edge)
-                    .width(centerWidth),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                PillButton(
-                    label = stringResource(R.string.button_select),
-                    enabled = enabled,
-                    pressed = held.contains(InputMask.SELECT),
-                    onPress = { press(InputMask.SELECT) },
-                    onRelease = { release(InputMask.SELECT) },
-                    modifier = Modifier.fillMaxWidth(),
-                )
-                PillButton(
-                    label = stringResource(R.string.button_start),
-                    enabled = enabled,
-                    pressed = held.contains(InputMask.START),
-                    onPress = { press(InputMask.START) },
-                    onRelease = { release(InputMask.START) },
-                    modifier = Modifier.fillMaxWidth(),
-                )
-            }
+    BoxWithConstraints(modifier) {
+        val viewportWidth = maxWidth
+        val viewportHeight = maxHeight
+        @Composable
+        fun Place(
+            control: TouchControl,
+            width: Dp,
+            height: Dp,
+            x: Dp,
+            y: Dp,
+            content: @Composable () -> Unit,
+        ) {
+            PlacedControl(
+                viewportWidth, viewportHeight, width, height, x, y,
+                layout.positions[control], editing, { onControlMoved(control, it) }, content,
+            )
         }
 
-        // Shoulders. Sideways the index fingers reach the top corners, so that
-        // is where they go. Upright nothing reaches the top of the glass, so
-        // they ride the side edges instead, where a wrapped finger finds them.
-        if (landscape) {
-            PillButton(
-                label = "L",
-                enabled = enabled,
-                pressed = held.contains(InputMask.L),
-                onPress = { press(InputMask.L) },
-                onRelease = { release(InputMask.L) },
-                wide = true,
-                modifier = Modifier
-                    .align(Alignment.TopStart)
-                    .padding(start = edge, top = edge),
-            )
-            PillButton(
-                label = "R",
-                enabled = enabled,
-                pressed = held.contains(InputMask.R),
-                onPress = { press(InputMask.R) },
-                onRelease = { release(InputMask.R) },
-                wide = true,
-                modifier = Modifier
-                    .align(Alignment.TopEnd)
-                    .padding(end = edge, top = edge),
-            )
-        } else {
-            PillButton(
-                label = "L",
-                enabled = enabled,
-                pressed = held.contains(InputMask.L),
-                onPress = { press(InputMask.L) },
-                onRelease = { release(InputMask.L) },
-                vertical = true,
-                modifier = Modifier
-                    .align(Alignment.BottomStart)
-                    .padding(start = edge, bottom = edge + padSide + 14.dp),
-            )
-            PillButton(
-                label = "R",
-                enabled = enabled,
-                pressed = held.contains(InputMask.R),
-                onPress = { press(InputMask.R) },
-                onRelease = { release(InputMask.R) },
-                vertical = true,
-                modifier = Modifier
-                    .align(Alignment.BottomEnd)
-                    .padding(end = edge, bottom = edge + faceSide + 14.dp),
-            )
+        Place(TouchControl.DIRECTIONS, padSide, padSide, edge, viewportHeight - edge - padSide) {
+            DPad(enabled, directions, { directions = it; emit() }, side = padSide)
+        }
+        Place(TouchControl.FACE, faceSide, faceSide, viewportWidth - edge - faceSide, viewportHeight - edge - faceSide) {
+            ActionPad(enabled, face, { face = it; emit() }, side = faceSide)
+        }
+
+        val centerWidth = if (landscape) 84.dp else 62.dp
+        val centerHeight = if (landscape) 38.dp else 32.dp
+        val centerX = (viewportWidth - centerWidth) / 2
+        val centerY = viewportHeight - edge - centerHeight
+        val centerSpacing = (centerWidth + 10.dp) / 2
+        Place(
+            TouchControl.SELECT, centerWidth, centerHeight,
+            if (landscape) centerX - centerSpacing else centerX,
+            if (landscape) centerY else centerY - centerHeight - 8.dp,
+        ) {
+            PillButton(stringResource(R.string.button_select), enabled, held.contains(InputMask.SELECT),
+                { press(InputMask.SELECT) }, { release(InputMask.SELECT) }, Modifier.fillMaxWidth(), wide = landscape)
+        }
+        Place(
+            TouchControl.START, centerWidth, centerHeight,
+            if (landscape) centerX + centerSpacing else centerX, centerY,
+        ) {
+            PillButton(stringResource(R.string.button_start), enabled, held.contains(InputMask.START),
+                { press(InputMask.START) }, { release(InputMask.START) }, Modifier.fillMaxWidth(), wide = landscape)
+        }
+
+        val shoulderWidth = if (landscape) 84.dp else 42.dp
+        val shoulderHeight = if (landscape) 38.dp else 78.dp
+        Place(
+            TouchControl.L, shoulderWidth, shoulderHeight, edge,
+            if (landscape) edge else viewportHeight - edge - padSide - 14.dp - shoulderHeight,
+        ) {
+            PillButton("L", enabled, held.contains(InputMask.L),
+                { press(InputMask.L) }, { release(InputMask.L) }, wide = landscape, vertical = !landscape)
+        }
+        Place(
+            TouchControl.R, shoulderWidth, shoulderHeight, viewportWidth - edge - shoulderWidth,
+            if (landscape) edge else viewportHeight - edge - faceSide - 14.dp - shoulderHeight,
+        ) {
+            PillButton("R", enabled, held.contains(InputMask.R),
+                { press(InputMask.R) }, { release(InputMask.R) }, wide = landscape, vertical = !landscape)
         }
     }
 }
@@ -935,9 +1064,6 @@ private fun Modifier.hold(
     var pressed by remember { mutableStateOf(false) }
     val press by rememberUpdatedState(onPress)
     val release by rememberUpdatedState(onRelease)
-    // A short tick per button makes the on-screen pad feel mechanical; without
-    // it the glass gives no confirmation that a press landed.
-    val haptic = LocalHapticFeedback.current
     return this.pointerInput(enabled) {
         awaitPointerEventScope {
             while (true) {
@@ -946,7 +1072,6 @@ private fun Modifier.hold(
                 when (event.type) {
                     PointerEventType.Press -> if (enabled && !pressed) {
                         pressed = true
-                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                         press()
                     }
                     PointerEventType.Release, PointerEventType.Exit -> if (pressed) {
@@ -965,21 +1090,27 @@ private fun Modifier.hold(
 
 @Composable
 private fun PauseMenu(
+    title: String,
     session: com.gbastudio.android.session.SessionUiState,
     slots: Map<Int, SlotInfo>,
     busy: Boolean,
+    notice: String?,
     onSpeed: (Int) -> Unit,
     onMuted: (Boolean) -> Unit,
     onSave: (Int) -> Unit,
     onLoad: (Int) -> Unit,
+    onSync: (Int) -> Unit,
+    onEditLayout: () -> Unit,
     onResume: () -> Unit,
     onExit: () -> Unit,
 ) {
     // Saving over a filled slot is destructive, so it goes through a confirm
     // step; an empty slot saves immediately.
-    var pendingOverwrite by remember { mutableStateOf<Int?>(null) }
+    var pendingOverwrite by rememberSaveable { mutableStateOf<Int?>(null) }
+    var pendingLoad by rememberSaveable { mutableStateOf<Int?>(null) }
+    var firstSlot by rememberSaveable { mutableStateOf(1) }
     Box(
-        Modifier.fillMaxSize().background(Color(0xF2050609)),
+        Modifier.fillMaxSize().background(Color(0xE6050609)).statusBarsPadding().navigationBarsPadding(),
         contentAlignment = Alignment.Center,
     ) {
         BoxWithConstraints {
@@ -1009,28 +1140,25 @@ private fun PauseMenu(
                                 fontWeight = FontWeight.Bold,
                             )
                             Text(
-                                stringResource(R.string.app_name),
+                                title,
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
                             )
                         }
-                        Surface(
-                            shape = CircleShape,
-                            color = MaterialTheme.colorScheme.surfaceVariant,
-                        ) {
-                            IconButton(onClick = onResume, modifier = Modifier.size(40.dp)) {
-                                Icon(
-                                    Icons.Filled.Close,
-                                    contentDescription = stringResource(R.string.action_close),
-                                    modifier = Modifier.size(18.dp),
-                                )
-                            }
+                        TextButton(onClick = onEditLayout, enabled = !busy) {
+                            Text(stringResource(R.string.layout_edit))
                         }
                     }
                 }
 
                 val speedBlock: @Composable () -> Unit = {
                     Row(verticalAlignment = Alignment.CenterVertically) {
+                        if (compact) {
+                            Text(stringResource(R.string.menu_speed), style = MaterialTheme.typography.labelLarge)
+                            Spacer(Modifier.width(12.dp))
+                        }
                         Surface(
                             shape = RoundedCornerShape(16.dp),
                             color = MaterialTheme.colorScheme.surfaceVariant,
@@ -1083,19 +1211,29 @@ private fun PauseMenu(
                             )
                             Spacer(Modifier.height(8.dp))
                         }
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            TextButton(onClick = { firstSlot = 1 }, enabled = firstSlot != 1 && !busy) {
+                                Text(stringResource(R.string.state_sync_slot_range, 1, 4))
+                            }
+                            TextButton(onClick = { firstSlot = 5 }, enabled = firstSlot != 5 && !busy) {
+                                Text(stringResource(R.string.state_sync_slot_range, 5, 8))
+                            }
+                        }
                         if (compact) {
-                            for (pair in listOf(listOf(1, 2), listOf(3, 4))) {
+                            for (pair in (firstSlot..firstSlot + 3).chunked(2)) {
                                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                     for (slot in pair) {
                                         Box(Modifier.weight(1f)) {
-                                            SlotRow(slot, slots[slot], busy, { save(slot) }, { onLoad(slot) }, compact = true)
+                                            SlotRow(slot, slots[slot], busy, { save(slot) }, { pendingLoad = slot },
+                                                onSync.takeIf { session.platform == "GBA" }?.let { { it(slot) } }, compact = true)
                                         }
                                     }
                                 }
                             }
                         } else {
-                            for (slot in 1..4) {
-                                SlotRow(slot, slots[slot], busy, { save(slot) }, { onLoad(slot) })
+                            for (slot in firstSlot..firstSlot + 3) {
+                                SlotRow(slot, slots[slot], busy, { save(slot) }, { pendingLoad = slot },
+                                    onSync.takeIf { session.platform == "GBA" }?.let { { it(slot) } })
                             }
                         }
                     }
@@ -1103,21 +1241,34 @@ private fun PauseMenu(
 
                 Column(
                     Modifier
-                        .verticalScroll(rememberScrollState())
                         .padding(horizontal = if (compact) 18.dp else 20.dp, vertical = if (compact) 14.dp else 20.dp),
                 ) {
                     header()
-                    Spacer(Modifier.height(if (compact) 8.dp else 18.dp))
-                    speedBlock()
-                    Spacer(Modifier.height(if (compact) 8.dp else 20.dp))
-                    // Sideways the screen is short: the save states fold into a
-                    // 2x2 grid so the buttons stay above the fold.
-                    slotsBlock()
+                    Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState())) {
+                        Spacer(Modifier.height(if (compact) 8.dp else 16.dp))
+                        if (!compact) {
+                            Text(stringResource(R.string.menu_speed), style = MaterialTheme.typography.labelLarge)
+                            Spacer(Modifier.height(4.dp))
+                        }
+                        speedBlock()
+                        Spacer(Modifier.height(if (compact) 8.dp else 16.dp))
+                        slotsBlock()
+                    }
+                    if (notice != null) {
+                        Text(
+                            noticeText(notice),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = if (notice.endsWith("failed")) MaterialTheme.colorScheme.error
+                            else MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.padding(top = 6.dp),
+                        )
+                    }
 
                     Spacer(Modifier.height(if (compact) 8.dp else 18.dp))
                     Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                         Button(
                             onClick = onResume,
+                            enabled = !busy,
                             modifier = Modifier.weight(1f).height(if (compact) 46.dp else 52.dp),
                             shape = RoundedCornerShape(16.dp),
                         ) {
@@ -1127,19 +1278,33 @@ private fun PauseMenu(
                         }
                         OutlinedButton(
                             onClick = onExit,
+                            enabled = !busy,
                             modifier = Modifier.weight(1f).height(if (compact) 46.dp else 52.dp),
                             shape = RoundedCornerShape(16.dp),
-                            colors = ButtonDefaults.outlinedButtonColors(
-                                contentColor = MaterialTheme.colorScheme.error,
-                            ),
                             border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
                         ) {
-                            Text(stringResource(R.string.menu_exit))
+                            Text(stringResource(R.string.menu_library))
                         }
                     }
                 }
             }
         }
+    }
+
+    pendingLoad?.let { slot ->
+        AlertDialog(
+            onDismissRequest = { pendingLoad = null },
+            title = { Text(stringResource(R.string.menu_load_title, slot)) },
+            text = { Text(stringResource(R.string.menu_load_body)) },
+            confirmButton = {
+                TextButton(onClick = { pendingLoad = null; onLoad(slot) }) {
+                    Text(stringResource(R.string.menu_slot_load))
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingLoad = null }) { Text(stringResource(R.string.action_cancel)) }
+            },
+        )
     }
 
     val target = pendingOverwrite
@@ -1188,26 +1353,12 @@ private fun SlotRow(
     busy: Boolean,
     onSave: () -> Unit,
     onLoad: () -> Unit,
+    onSync: (() -> Unit)?,
     compact: Boolean = false,
 ) {
     val stamp = info?.let {
         if (compact) shortDateFormat.format(Date(it.savedAt))
         else DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.SHORT).format(Date(it.savedAt))
-    }
-    val badge = @Composable { size: Dp ->
-        Surface(
-            shape = CircleShape,
-            color = MaterialTheme.colorScheme.primary.copy(alpha = 0.16f),
-            modifier = Modifier.size(size),
-        ) {
-            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                Text(
-                    slot.toString(),
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.primary,
-                )
-            }
-        }
     }
     val text: @Composable RowScope.() -> Unit = {
         Column(Modifier.weight(1f)) {
@@ -1229,50 +1380,24 @@ private fun SlotRow(
         shape = RoundedCornerShape(16.dp),
         color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
     ) {
-        if (compact) {
-            // In the 2x2 grid each cell is narrow: the actions drop to a second
-            // line so "Load" never breaks into one letter per line.
-            Column(Modifier.padding(start = 10.dp, end = 4.dp, top = 4.dp)) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    badge(24.dp)
-                    Spacer(Modifier.width(8.dp))
-                    text()
-                }
-                Row(
-                    Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.End,
-                ) {
-                    TextButton(
-                        onClick = onSave,
-                        enabled = !busy,
-                        modifier = Modifier.height(32.dp),
-                        contentPadding = PaddingValues(horizontal = 8.dp),
-                    ) {
-                        Text(stringResource(R.string.menu_slot_save), style = MaterialTheme.typography.labelMedium)
-                    }
-                    TextButton(
-                        onClick = onLoad,
-                        enabled = info != null && !busy,
-                        modifier = Modifier.height(32.dp),
-                        contentPadding = PaddingValues(horizontal = 8.dp),
-                    ) {
-                        Text(stringResource(R.string.menu_slot_load), style = MaterialTheme.typography.labelMedium)
-                    }
-                }
+        Row(
+            Modifier.padding(start = 12.dp, end = 4.dp, top = if (compact) 0.dp else 4.dp, bottom = if (compact) 0.dp else 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            text()
+            TextButton(onClick = onSave, enabled = !busy, contentPadding = PaddingValues(horizontal = 8.dp)) {
+                Text(stringResource(R.string.menu_slot_save))
             }
-        } else {
-            Row(
-                Modifier.padding(start = 12.dp, end = 6.dp, top = 4.dp, bottom = 4.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                badge(28.dp)
-                Spacer(Modifier.width(12.dp))
-                text()
-                TextButton(onClick = onSave, enabled = !busy) {
-                    Text(stringResource(R.string.menu_slot_save))
+            TextButton(onClick = onLoad, enabled = info != null && !busy, contentPadding = PaddingValues(horizontal = 8.dp)) {
+                Text(stringResource(R.string.menu_slot_load))
+            }
+            if (onSync != null && compact) {
+                IconButton(onClick = onSync, enabled = !busy, modifier = Modifier.size(42.dp)) {
+                    Icon(Icons.Filled.Sync, contentDescription = stringResource(R.string.state_sync_action))
                 }
-                TextButton(onClick = onLoad, enabled = info != null && !busy) {
-                    Text(stringResource(R.string.menu_slot_load))
+            } else if (onSync != null) {
+                TextButton(onClick = onSync, enabled = !busy, contentPadding = PaddingValues(horizontal = 4.dp)) {
+                    Text(stringResource(R.string.state_sync_action))
                 }
             }
         }

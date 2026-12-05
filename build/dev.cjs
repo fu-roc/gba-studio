@@ -16,7 +16,7 @@ delete env.NODE_OPTIONS;
 env.GBA_DEV_SERVER = URL;
 
 const viteBin = path.join(ROOT, 'node_modules', 'vite', 'bin', 'vite.js');
-const electronBin = path.join(ROOT, 'node_modules', 'electron', 'dist', 'electron.exe');
+const electronBin = require('electron');
 
 const vite = spawn(process.execPath, [viteBin, '--port', String(PORT), '--strictPort'], {
   cwd: ROOT, env, stdio: ['ignore', 'pipe', 'inherit'],

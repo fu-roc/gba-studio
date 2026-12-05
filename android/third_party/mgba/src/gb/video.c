@@ -6,7 +6,6 @@
 #include <mgba/internal/gb/video.h>
 
 #include <mgba/core/sync.h>
-#include <mgba/core/thread.h>
 #include <mgba/core/cache-set.h>
 #include <mgba/internal/gb/gb.h>
 #include <mgba/internal/gb/io.h>
@@ -313,8 +312,8 @@ void GBVideoInit(struct GBVideo* video) {
 void GBVideoReset(struct GBVideo* video) {
 	video->ly = 0;
 	video->x = 0;
-	video->mode = 1;
-	video->stat = 1;
+	video->mode = 0;
+	video->stat = 0;
 
 	video->frameCounter = 0;
 	video->frameskipCounter = 0;
@@ -418,6 +417,8 @@ void GBVideoReset(struct GBVideo* video) {
 	video->renderer->writePalette(video->renderer, 9 * 4 + 1, video->palette[9 * 4 + 1]);
 	video->renderer->writePalette(video->renderer, 9 * 4 + 2, video->palette[9 * 4 + 2]);
 	video->renderer->writePalette(video->renderer, 9 * 4 + 3, video->palette[9 * 4 + 3]);
+
+	mTimingSchedule(&video->p->timing, &video->frameEvent, GB_VIDEO_TOTAL_LENGTH << 1);
 }
 
 void GBVideoDeinit(struct GBVideo* video) {
@@ -685,7 +686,7 @@ void _updateFrameCount(struct mTiming* timing, void* context, uint32_t cyclesLat
 	GBFrameEnded(video->p);
 	mCoreSyncPostFrame(video->p->sync);
 	++video->frameCounter;
-	video->p->earlyExit = true;
+	GBInterrupt(video->p);
 
 	GBFrameStarted(video->p);
 }
@@ -756,7 +757,7 @@ void GBVideoWriteLCDC(struct GBVideo* video, GBRegisterLCDC value) {
 		video->ly = 0;
 		video->p->memory.io[GB_REG_LY] = 0;
 		video->renderer->writePalette(video->renderer, 0, video->dmgPalette[0]);
-	
+
 		mTimingDeschedule(&video->p->timing, &video->modeEvent);
 		mTimingDeschedule(&video->p->timing, &video->frameEvent);
 		mTimingSchedule(&video->p->timing, &video->frameEvent, GB_VIDEO_TOTAL_LENGTH << 1);
@@ -1113,8 +1114,7 @@ static void GBVideoDummyRendererEnableSGBBorder(struct GBVideoRenderer* renderer
 static void GBVideoDummyRendererGetPixels(struct GBVideoRenderer* renderer, size_t* stride, const void** pixels) {
 	UNUSED(renderer);
 	UNUSED(stride);
-	UNUSED(pixels);
-	// Nothing to do
+	*pixels = NULL;
 }
 
 static void GBVideoDummyRendererPutPixels(struct GBVideoRenderer* renderer, size_t stride, const void* pixels) {

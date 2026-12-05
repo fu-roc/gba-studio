@@ -1,43 +1,96 @@
+const assert = require('node:assert/strict');
+const { once } = require('node:events');
 const { spawn } = require('node:child_process');
+const fs = require('node:fs/promises');
+const os = require('node:os');
 const path = require('node:path');
-const http = require('node:http');
-const ROOT = 'C:/Users/furoc/Documents/ChatGPT/口袋妖怪/gba-studio';
-const EXE = path.join(ROOT, 'release2/win-unpacked/GBA Studio.exe');
-const PORT = 9248;
-const get = u => new Promise((res,rej)=>http.get(u,r=>{let b='';r.on('data',c=>b+=c);r.on('end',()=>res(b));}).on('error',rej));
-const wait = ms => new Promise(r=>setTimeout(r,ms));
-(async()=>{
-  const env={...process.env}; delete env.ELECTRON_RUN_AS_NODE; delete env.NODE_OPTIONS;
-  const child=spawn(EXE,['--remote-debugging-port='+PORT],{cwd:path.dirname(EXE),env,stdio:'ignore'});
-  let ok=false;
-  try{
-    let targets;
-    for(let i=0;i<50;i++){await wait(500);try{targets=JSON.parse(await get('http://127.0.0.1:'+PORT+'/json'));if(targets.some(t=>t.type==='page'&&t.url.includes('index.html')))break;}catch{}}
-    const page=targets.find(t=>t.type==='page'&&t.url.includes('index.html'));
-    if(!page) throw new Error('无页面');
-    const WS=require(path.join(ROOT,'node_modules/ws'));
-    const ws=new WS(page.webSocketDebuggerUrl); let id=0; const p=new Map();
-    ws.on('message',r=>{const m=JSON.parse(r);if(m.id&&p.has(m.id)){p.get(m.id)(m);p.delete(m.id);}});
-    await new Promise(r=>ws.on('open',r));
-    const cmd=(method,params={})=>new Promise(res=>{const i=++id;p.set(i,res);ws.send(JSON.stringify({id:i,method,params}));});
-    const ev=async e=>(await cmd('Runtime.evaluate',{expression:e,awaitPromise:true,returnByValue:true})).result?.result?.value;
-    console.log('打包版 API 注入:', await ev('!!window.api'));
-    console.log('打包版 界面:', await ev('!!document.querySelector(".titlebar")'));
-    // 跳过引导后加载 ROM
-    await ev('document.querySelector("[data-testid=onboard-skip]")?.click()');
-    await wait(500);
-    const ROM='C:/Users/furoc/Documents/ChatGPT/口袋妖怪/口袋妖怪 - 绿宝石[漫游+TGB+口袋群星SP+小电](2024官译修正)(简)(US)(128Mb).gba';
-    await ev(`window.api.openPath(${JSON.stringify(ROM)}).then(r=>window.__r=r)`);
-    for(let i=0;i<40;i++){await wait(300);if(await ev('!!window.__r'))break;}
-    const openR=await ev('window.__r');
-    await wait(1200);
-    const fc=await ev('window.api.frameCount()');
-    console.log('打包版 ROM 加载:', openR&&openR.ok, openR?.error);
-    console.log('打包版 帧渲染:', fc);
-    ok=!!(openR&&openR.ok)&&fc>5;
-    console.log(ok?'PASS  打包版实测可运行':'FAIL  打包版异常');
-    ws.close();
-  }catch(e){console.error('异常:',e.message);}
-  finally{child.kill();}
-  process.exit(ok?0:1);
-})();
+const { setTimeout: wait } = require('node:timers/promises');
+const WebSocket = require('ws');
+const { buildGbStripesRom } = require('../fixtures/gb-stripes.cjs');
+
+const root = path.resolve(__dirname, '../..');
+const exe = process.argv[2] ? path.resolve(process.argv[2]) : path.join(root, 'release/win-unpacked/GBA Studio.exe');
+const port = 9248;
+
+async function waitFor(check, label) {
+  for (let i = 0; i < 60; i++) {
+    const value = await check();
+    if (value) return value;
+    await wait(250);
+  }
+  throw new Error(`等待超时：${label}`);
+}
+
+async function main() {
+  await fs.access(exe);
+  const temp = await fs.mkdtemp(path.join(os.tmpdir(), 'gba-studio-packaged-'));
+  const profile = path.join(temp, '用户数据');
+  const rom = path.join(temp, 'stripes.gb');
+  await fs.writeFile(rom, buildGbStripesRom());
+  const env = { ...process.env };
+  delete env.ELECTRON_RUN_AS_NODE;
+  delete env.NODE_OPTIONS;
+  const child = spawn(exe, [`--remote-debugging-port=${port}`, `--user-data-dir=${profile}`], { cwd: path.dirname(exe), env, stdio: 'ignore' });
+  const exited = once(child, 'exit');
+  let socket;
+  try {
+    const page = await waitFor(async () => {
+      try {
+        const url = `http://127.0.0.1:${port}/json`;
+        const response = await fetch(url, { signal: AbortSignal.timeout(1000) });
+        const targets = await response.json();
+        return targets.find((target) => target.type === 'page' && target.url.includes('index.html'));
+      } catch { return null; }
+    }, '打包版 CDP');
+    socket = new WebSocket(page.webSocketDebuggerUrl);
+    await once(socket, 'open', { signal: AbortSignal.timeout(5000) });
+    let nextId = 0;
+    const pending = new Map();
+    socket.on('message', (raw) => {
+      const message = JSON.parse(raw);
+      pending.get(message.id)?.(message);
+    });
+    const evaluate = (expression, userGesture = false) => new Promise((resolve, reject) => {
+      const id = ++nextId;
+      const timer = setTimeout(() => {
+        pending.delete(id);
+        reject(new Error(`页面脚本超时：${expression}`));
+      }, 5000);
+      pending.set(id, (message) => {
+        clearTimeout(timer);
+        pending.delete(id);
+        const { result, error } = message;
+        if (error || result?.exceptionDetails) reject(new Error(error?.message ?? result.exceptionDetails.text));
+        else resolve(result?.result?.value);
+      });
+      socket.send(JSON.stringify({ id, method: 'Runtime.evaluate', params: {
+        expression, awaitPromise: true, returnByValue: true, userGesture,
+      } }));
+    });
+    await waitFor(() => evaluate('!!window.api && !!document.querySelector(".titlebar")'), '打包版界面');
+    assert.equal(path.resolve((await evaluate('window.api.getDataDir()')).path), profile);
+    const opened = await evaluate(`window.api.openPath(${JSON.stringify(rom)})`, true);
+    assert.equal(opened?.ok, true, opened?.error);
+    assert.equal(opened.platform, 'GB/GBC');
+    const frames = await waitFor(async () => {
+      const count = await evaluate('window.api.frameCount()');
+      return count > 5 ? count : 0;
+    }, '打包版出帧');
+    await evaluate('window.api.winClose()').catch(() => {});
+    const [exitCode] = await exited;
+    assert.equal(exitCode, 0);
+    console.log(`PASS  打包版加载并渲染自制 GB ROM（${frames} 帧），随后正常退出`);
+  } finally {
+    socket?.close();
+    if (child.exitCode === null) child.kill();
+    await exited.catch(() => {});
+    if (path.dirname(path.resolve(temp)) === path.resolve(os.tmpdir())) {
+      await fs.rm(temp, { recursive: true, force: true });
+    }
+  }
+}
+
+main().catch((err) => {
+  console.error('打包版验证失败', err);
+  process.exitCode = 1;
+});

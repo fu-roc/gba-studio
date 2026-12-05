@@ -5,7 +5,6 @@
  * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
 #include <mgba/internal/gb/audio.h>
 
-#include <mgba/core/blip_buf.h>
 #include <mgba/core/interface.h>
 #include <mgba/core/sync.h>
 #include <mgba/internal/gb/gb.h>
@@ -15,15 +14,10 @@
 #include <mgba/internal/gba/audio.h>
 #endif
 
-#ifdef __3DS__
-#define blip_add_delta blip_add_delta_fast
-#endif
-
+#define AUDIO_BUFFER_SAMPLES 0x4000
 #define FRAME_CYCLES (DMG_SM83_FREQUENCY >> 9)
 
 const uint32_t DMG_SM83_FREQUENCY = 0x400000;
-static const int CLOCKS_PER_BLIP_FRAME = 0x1000;
-static const unsigned BLIP_BUFFER_SIZE = 0x4000;
 static const int SAMPLE_INTERVAL = 32;
 static const int FILTER = 65368;
 const int GB_AUDIO_VOLUME_MAX = 0x100;
@@ -44,7 +38,9 @@ static void _updateSquareSample(struct GBAudioSquareChannel* ch);
 static int16_t _coalesceNoiseChannel(struct GBAudioNoiseChannel* ch);
 
 static void _updateFrame(struct mTiming* timing, void* user, uint32_t cyclesLate);
+#ifdef M_CORE_GB
 static void _sample(struct mTiming* timing, void* user, uint32_t cyclesLate);
+#endif
 
 static void GBAudioSample(struct GBAudio* audio, int32_t timestamp);
 
@@ -57,12 +53,7 @@ static const int _squareChannelDuty[4][8] = {
 
 void GBAudioInit(struct GBAudio* audio, size_t samples, uint8_t* nr52, enum GBAudioStyle style) {
 	audio->samples = samples;
-	audio->left = blip_new(BLIP_BUFFER_SIZE);
-	audio->right = blip_new(BLIP_BUFFER_SIZE);
-	audio->clockRate = DMG_SM83_FREQUENCY;
-	// Guess too large; we hang producing extra samples if we guess too low
-	blip_set_rates(audio->left, DMG_SM83_FREQUENCY, 96000);
-	blip_set_rates(audio->right, DMG_SM83_FREQUENCY, 96000);
+	mAudioBufferInit(&audio->buffer, AUDIO_BUFFER_SAMPLES, 2);
 	audio->forceDisableCh[0] = false;
 	audio->forceDisableCh[1] = false;
 	audio->forceDisableCh[2] = false;
@@ -79,22 +70,25 @@ void GBAudioInit(struct GBAudio* audio, size_t samples, uint8_t* nr52, enum GBAu
 	audio->frameEvent.name = "GB Audio Frame Sequencer";
 	audio->frameEvent.callback = _updateFrame;
 	audio->frameEvent.priority = 0x10;
+#ifdef M_CORE_GB
 	audio->sampleEvent.context = audio;
 	audio->sampleEvent.name = "GB Audio Sample";
 	audio->sampleEvent.callback = _sample;
 	audio->sampleEvent.priority = 0x18;
+#endif
 }
 
 void GBAudioDeinit(struct GBAudio* audio) {
-	blip_delete(audio->left);
-	blip_delete(audio->right);
+	mAudioBufferDeinit(&audio->buffer);
 }
 
 void GBAudioReset(struct GBAudio* audio) {
+#ifdef M_CORE_GB
 	mTimingDeschedule(audio->timing, &audio->sampleEvent);
 	if (audio->style != GB_AUDIO_GBA) {
 		mTimingSchedule(audio->timing, &audio->sampleEvent, 0);
 	}
+#endif
 	audio->ch1 = (struct GBAudioSquareChannel) { .sweep = { .time = 8 }, .envelope = { .dead = 2 } };
 	audio->ch2 = (struct GBAudioSquareChannel) { .envelope = { .dead = 2 } };
 	audio->ch3 = (struct GBAudioWaveChannel) { .bank = 0 };
@@ -123,11 +117,9 @@ void GBAudioReset(struct GBAudio* audio) {
 	audio->sampleInterval = SAMPLE_INTERVAL * GB_MAX_SAMPLES;
 	audio->lastSample = 0;
 	audio->sampleIndex = 0;
-	audio->lastLeft = 0;
-	audio->lastRight = 0;
 	audio->capLeft = 0;
 	audio->capRight = 0;
-	audio->clock = 0;
+	mAudioBufferClear(&audio->buffer);
 	audio->playingCh1 = false;
 	audio->playingCh2 = false;
 	audio->playingCh3 = false;
@@ -140,14 +132,8 @@ void GBAudioReset(struct GBAudio* audio) {
 }
 
 void GBAudioResizeBuffer(struct GBAudio* audio, size_t samples) {
-	if (samples > BLIP_BUFFER_SIZE / 2) {
-		samples = BLIP_BUFFER_SIZE / 2;
-	}
 	mCoreSyncLockAudio(audio->p->sync);
 	audio->samples = samples;
-	blip_clear(audio->left);
-	blip_clear(audio->right);
-	audio->clock = 0;
 	mCoreSyncConsumeAudio(audio->p->sync);
 }
 
@@ -385,11 +371,7 @@ void GBAudioWriteNR44(struct GBAudio* audio, uint8_t value) {
 	if (GBAudioRegisterNoiseControlIsRestart(value)) {
 		audio->playingCh4 = _resetEnvelope(&audio->ch4.envelope, audio->style);
 
-		if (audio->ch4.power) {
-			audio->ch4.lfsr = 0x7F;
-		} else {
-			audio->ch4.lfsr = 0x7FFF;
-		}
+		audio->ch4.lfsr = 0;
 		if (!audio->ch4.length) {
 			audio->ch4.length = 64;
 			if (audio->ch4.stop && !(audio->frame & 1)) {
@@ -601,24 +583,58 @@ void GBAudioRun(struct GBAudio* audio, int32_t timestamp, int channels) {
 		}
 	}
 	if (audio->playingCh4 && (channels & 0x8)) {
+		const uint16_t noiseMaskTable[0x40] = {
+			0x3f, 0x3e, 0x3c, 0x3d, 0x39, 0x38, 0x3a, 0x3b,
+			0x33, 0x32, 0x30, 0x31, 0x35, 0x34, 0x36, 0x37,
+			0x27, 0x26, 0x24, 0x25, 0x21, 0x20, 0x22, 0x23,
+			0x2b, 0x2a, 0x28, 0x29, 0x2d, 0x2c, 0x2e, 0x2f,
+			0x0f, 0x0e, 0x0c, 0x0d, 0x09, 0x08, 0x0a, 0x0b,
+			0x03, 0x02, 0x00, 0x01, 0x05, 0x04, 0x06, 0x07,
+			0x17, 0x16, 0x14, 0x15, 0x11, 0x10, 0x12, 0x13,
+			0x1b, 0x1a, 0x18, 0x19, 0x1d, 0x1c, 0x1e, 0x1f
+		};
+		const uint16_t noisePopulationTable[0x40] = {
+			6, 5, 4, 5, 4, 3, 4, 5, 4, 3, 2, 3, 4, 3, 4, 5,
+			4, 3, 2, 3, 2, 1, 2, 3, 4, 3, 2, 3, 4, 3, 4, 5,
+			4, 3, 2, 3, 2, 1, 2, 3, 2, 1, 0, 1, 2, 1, 2, 3,
+			4, 3, 2, 3, 2, 1, 2, 3, 4, 3, 2, 3, 4, 3, 4, 5
+		};
 		int32_t cycles = audio->ch4.ratio ? 2 * audio->ch4.ratio : 1;
 		cycles <<= audio->ch4.frequency;
 		cycles *= 8 * audio->timingFactor;
 
 		int32_t diff = timestamp - audio->ch4.lastEvent;
 		if (diff >= cycles) {
-			int32_t last;
+			int32_t last = 0;
 			int samples = 0;
 			int positiveSamples = 0;
-			int lsb;
-			int coeff = 0x60;
-			if (!audio->ch4.power) {
-				coeff <<= 8;
+			int lsb = 0;
+			int coeff;
+			if (audio->ch4.power) {
+				// TODO: Can this be batched too?
+				coeff = 0x4040;
+			} else {
+				int bits = 0;
+				// Batch 5 steps at a time when possible
+				for (; last + cycles * 5 <= diff; last += cycles * 5) {
+					bits = audio->ch4.lfsr & 0x3F;
+					audio->ch4.lfsr >>= 5;
+					audio->ch4.lfsr |= 0x4000 * noiseMaskTable[bits] >> 4;
+					audio->ch4.lfsr &= 0x7FFF;
+					samples += 5;
+					positiveSamples += noisePopulationTable[bits];
+				}
+				lsb = noiseMaskTable[bits] & 1;
+				coeff = 0x4000;
 			}
-			for (last = 0; last + cycles <= diff; last += cycles) {
-				lsb = audio->ch4.lfsr & 1;
+			for (; last + cycles <= diff; last += cycles) {
+				lsb = (audio->ch4.lfsr ^ (audio->ch4.lfsr >> 1) ^ 1) & 1;
 				audio->ch4.lfsr >>= 1;
-				audio->ch4.lfsr ^= lsb * coeff;
+				if (lsb) {
+					audio->ch4.lfsr |= coeff;
+				} else {
+					audio->ch4.lfsr &= ~coeff;
+				}
 				++samples;
 				positiveSamples += lsb;
 			}
@@ -807,45 +823,35 @@ void GBAudioSample(struct GBAudio* audio, int32_t timestamp) {
 	}
 }
 
+#ifdef M_CORE_GB
 static void _sample(struct mTiming* timing, void* user, uint32_t cyclesLate) {
 	struct GBAudio* audio = user;
 	GBAudioSample(audio, mTimingCurrentTime(audio->timing));
 
 	mCoreSyncLockAudio(audio->p->sync);
-	unsigned produced;
-	int i;
-	for (i = 0; i < GB_MAX_SAMPLES; ++i) {
-		int16_t sampleLeft = audio->currentSamples[i].left;
-		int16_t sampleRight = audio->currentSamples[i].right;
-		if ((size_t) blip_samples_avail(audio->left) < audio->samples) {
-			blip_add_delta(audio->left, audio->clock, sampleLeft - audio->lastLeft);
-			blip_add_delta(audio->right, audio->clock, sampleRight - audio->lastRight);
-			audio->lastLeft = sampleLeft;
-			audio->lastRight = sampleRight;
-			audio->clock += SAMPLE_INTERVAL;
-			if (audio->clock >= CLOCKS_PER_BLIP_FRAME) {
-				blip_end_frame(audio->left, CLOCKS_PER_BLIP_FRAME);
-				blip_end_frame(audio->right, CLOCKS_PER_BLIP_FRAME);
-				audio->clock -= CLOCKS_PER_BLIP_FRAME;
+	mAudioBufferWrite(&audio->buffer, (int16_t*) audio->currentSamples, GB_MAX_SAMPLES);
+	if (audio->p->stream) {
+		if (audio->p->stream->postAudioFrame) {
+			int i;
+			for (i = 0; i < GB_MAX_SAMPLES; ++i) {
+				audio->p->stream->postAudioFrame(audio->p->stream, audio->currentSamples[i].left,audio->currentSamples[i].right);
 			}
 		}
-		if (audio->p->stream && audio->p->stream->postAudioFrame) {
-			audio->p->stream->postAudioFrame(audio->p->stream, sampleLeft, sampleRight);
+		if (audio->p->stream->postAudioBuffer) {
+			unsigned produced = mAudioBufferAvailable(&audio->buffer);
+			bool wait = produced >= audio->samples;
+			if (wait) {
+				audio->p->stream->postAudioBuffer(audio->p->stream, &audio->buffer);
+			}
 		}
 	}
-
-	produced = blip_samples_avail(audio->left);
-	bool wait = produced >= audio->samples;
-	if (!mCoreSyncProduceAudio(audio->p->sync, audio->left, audio->samples)) {
+	if (!mCoreSyncProduceAudio(audio->p->sync, &audio->buffer)) {
 		// Interrupted
-		audio->p->earlyExit = true;
-	}
-
-	if (wait && audio->p->stream && audio->p->stream->postAudioBuffer) {
-		audio->p->stream->postAudioBuffer(audio->p->stream, audio->left, audio->right);
+		GBInterrupt(audio->p);
 	}
 	mTimingSchedule(timing, &audio->sampleEvent, audio->sampleInterval * audio->timingFactor - cyclesLate);
 }
+#endif
 
 bool _resetEnvelope(struct GBAudioEnvelope* envelope, enum GBAudioStyle style) {
 	envelope->currentVolume = envelope->initialVolume;

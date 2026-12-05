@@ -15,6 +15,10 @@
 #include <mgba-util/elf-read.h>
 #endif
 
+#ifdef USE_PNG
+#include <mgba-util/image/png-io.h>
+#endif
+
 #ifdef M_CORE_GB
 #include <mgba/gb/core.h>
 #include <mgba/gb/interface.h>
@@ -86,16 +90,15 @@ struct mCore* mCoreCreate(enum mPlatform platform) {
 	return NULL;
 }
 
-#if !defined(MINIMAL_CORE) || MINIMAL_CORE < 2
-#include <mgba-util/png-io.h>
-
+#ifdef ENABLE_VFS
 #ifdef PSP2
 #include <psp2/photoexport.h>
 #endif
 
 struct mCore* mCoreFind(const char* path) {
-	struct VDir* archive = VDirOpenArchive(path);
 	struct mCore* core = NULL;
+#if defined(ENABLE_VFS) && defined(ENABLE_DIRECTORIES)
+	struct VDir* archive = VDirOpenArchive(path);
 	if (archive) {
 		struct VDirEntry* dirent = archive->listNext(archive);
 		while (dirent) {
@@ -112,7 +115,9 @@ struct mCore* mCoreFind(const char* path) {
 			dirent = archive->listNext(archive);
 		}
 		archive->close(archive);
-	} else {
+	} else
+#endif
+	{
 		struct VFile* vf = VFileOpen(path, O_RDONLY);
 		if (!vf) {
 			return NULL;
@@ -131,7 +136,15 @@ bool mCoreLoadFile(struct mCore* core, const char* path) {
 #ifdef FIXED_ROM_BUFFER
 	return mCorePreloadFile(core, path);
 #else
+#if defined(ENABLE_VFS) && defined(ENABLE_DIRECTORIES)
 	struct VFile* rom = mDirectorySetOpenPath(&core->dirs, path, core->isROM);
+#else
+	struct VFile* rom = VFileOpen(path, O_RDONLY);
+	if (rom && !core->isROM(rom)) {
+		rom->close(rom);
+		rom = NULL;
+	}
+#endif
 	if (!rom) {
 		return false;
 	}
@@ -208,7 +221,15 @@ bool mCorePreloadVFCB(struct mCore* core, struct VFile* vf, void (cb)(size_t, si
 }
 
 bool mCorePreloadFileCB(struct mCore* core, const char* path, void (cb)(size_t, size_t, void*), void* context) {
+#if defined(ENABLE_VFS) && defined(ENABLE_DIRECTORIES)
 	struct VFile* rom = mDirectorySetOpenPath(&core->dirs, path, core->isROM);
+#else
+	struct VFile* rom = VFileOpen(path, O_RDONLY);
+	if (rom && !core->isROM(rom)) {
+		rom->close(rom);
+		rom = NULL;
+	}
+#endif
 	if (!rom) {
 		return false;
 	}
@@ -220,6 +241,19 @@ bool mCorePreloadFileCB(struct mCore* core, const char* path, void (cb)(size_t, 
 	return ret;
 }
 
+bool mCoreLoadSaveFile(struct mCore* core, const char* path, bool temporary) {
+	struct VFile* vf = VFileOpen(path, O_CREAT | O_RDWR);
+	if (!vf) {
+		return false;
+	}
+	if (temporary) {
+		return core->loadTemporarySave(core, vf);
+	} else {
+		return core->loadSave(core, vf);
+	}
+}
+
+#if defined(ENABLE_VFS) && defined(ENABLE_DIRECTORIES)
 bool mCoreAutoloadSave(struct mCore* core) {
 	if (!core->dirs.save) {
 		return false;
@@ -273,18 +307,6 @@ bool mCoreAutoloadCheats(struct mCore* core) {
 		device->autosave = true;
 	}
 	return success;
-}
-
-bool mCoreLoadSaveFile(struct mCore* core, const char* path, bool temporary) {
-	struct VFile* vf = VFileOpen(path, O_CREAT | O_RDWR);
-	if (!vf) {
-		return false;
-	}
-	if (temporary) {
-		return core->loadTemporarySave(core, vf);
-	} else {
-		return core->loadSave(core, vf);
-	}
 }
 
 bool mCoreSaveState(struct mCore* core, int slot, int flags) {
@@ -371,17 +393,22 @@ void mCoreTakeScreenshot(struct mCore* core) {
 	mLOG(STATUS, WARN, "Failed to take screenshot");
 }
 #endif
+#endif
 
 bool mCoreTakeScreenshotVF(struct mCore* core, struct VFile* vf) {
 #ifdef USE_PNG
 	size_t stride;
-	const void* pixels = 0;
+	const void* pixels = NULL;
 	unsigned width, height;
-	core->desiredVideoDimensions(core, &width, &height);
+	core->currentVideoSize(core, &width, &height);
 	core->getPixels(core, &pixels, &stride);
+	if (!pixels) {
+		return false;
+	}
+
 	png_structp png = PNGWriteOpen(vf);
-	png_infop info = PNGWriteHeader(png, width, height);
-	bool success = PNGWritePixels(png, width, height, stride, pixels);
+	png_infop info = PNGWriteHeader(png, width, height, mCOLOR_NATIVE);
+	bool success = PNGWritePixels(png, width, height, stride, pixels, mCOLOR_NATIVE);
 	PNGWriteClose(png, info);
 	return success;
 #else
@@ -396,7 +423,7 @@ void mCoreInitConfig(struct mCore* core, const char* port) {
 }
 
 void mCoreLoadConfig(struct mCore* core) {
-#if !defined(MINIMAL_CORE) || MINIMAL_CORE < 2
+#ifdef ENABLE_VFS
 	mCoreConfigLoad(&core->config);
 #endif
 	mCoreLoadForeignConfig(core, &core->config);
@@ -404,7 +431,7 @@ void mCoreLoadConfig(struct mCore* core) {
 
 void mCoreLoadForeignConfig(struct mCore* core, const struct mCoreConfig* config) {
 	mCoreConfigMap(config, &core->opts);
-#if !defined(MINIMAL_CORE) || MINIMAL_CORE < 2
+#if defined(ENABLE_VFS) && defined(ENABLE_DIRECTORIES)
 	mDirectorySetMapOptions(&core->dirs, &core->opts);
 #endif
 	if (core->opts.audioBuffers) {
@@ -438,7 +465,7 @@ void* mCoreGetMemoryBlockMasked(struct mCore* core, uint32_t start, size_t* size
 	return out;
 }
 
-const struct mCoreMemoryBlock* mCoreGetMemoryBlockInfo(struct mCore* core, uint32_t address) {
+const struct mCoreMemoryBlock* mCoreGetMemoryBlockInfo(const struct mCore* core, uint32_t address) {
 	const struct mCoreMemoryBlock* blocks;
 	size_t nBlocks = core->listMemoryBlocks(core, &blocks);
 	size_t i;
@@ -455,6 +482,24 @@ const struct mCoreMemoryBlock* mCoreGetMemoryBlockInfo(struct mCore* core, uint3
 		return &blocks[i];
 	}
 	return NULL;
+}
+
+const struct mCoreRegisterInfo* mCoreGetRegisterInfo(const struct mCore* core, const char* name) {
+	const struct mCoreRegisterInfo* registers;
+	size_t nRegisters = core->listRegisters(core, &registers);
+	size_t i;
+	for (i = 0; i < nRegisters; ++i) {
+		if (strcmp(name, registers[i].name) == 0) {
+			return &registers[i];
+		}
+	}
+	return NULL;
+}
+
+double mCoreCalculateFramerateRatio(const struct mCore* core, double desiredFrameRate) {
+	uint32_t clockRate = core->frequency(core);
+	uint32_t frameCycles = core->frameCycles(core);
+	return clockRate / (desiredFrameRate * frameCycles);
 }
 
 #ifdef USE_ELF
@@ -482,7 +527,7 @@ bool mCoreLoadELF(struct mCore* core, struct ELF* elf) {
 	return true;
 }
 
-#ifdef USE_DEBUGGERS
+#ifdef ENABLE_DEBUGGERS
 void mCoreLoadELFSymbols(struct mDebuggerSymbols* symbols, struct ELF* elf) {
 	size_t symIndex = ELFFindSection(elf, ".symtab");
 	size_t names = ELFFindSection(elf, ".strtab");

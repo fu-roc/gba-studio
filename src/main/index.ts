@@ -3,10 +3,13 @@ import type { IpcMainInvokeEvent } from 'electron';
 import path from 'node:path';
 import fs from 'node:fs/promises';
 import { autoUpdater } from 'electron-updater';
-import { PathService, normalizeRomPath } from './paths.js';
+import { PathService, isValidSlot, normalizeRomPath } from './paths.js';
 import { ConfigService, sanitizeSettings } from './ConfigService.js';
 import { LogService } from './LogService.js';
 import { EmulatorSession } from './EmulatorSession.js';
+import { SaveSync, saveDigest } from './SaveSync.js';
+import { portableGbaState } from './PortableState.js';
+import { FIXED_SHORTCUTS } from '../shared/shortcuts.js';
 import type {
   AppSettings, CheatInput, CheatPatch, LaunchState, OpenResponse, RomEntry, ThemeState, UpdateState,
 } from '../shared/types.js';
@@ -24,6 +27,7 @@ let paths: PathService;
 let config: ConfigService;
 let log: LogService;
 let session: EmulatorSession;
+let saveSync: SaveSync;
 let settings: AppSettings;
 let isQuitting = false;
 /** 退出流程只跑一次：window-all-closed 与 before-quit 都会触发关闭，重复执行会并发写存档 */
@@ -89,7 +93,7 @@ function applyWindowFullScreen(on: boolean): Promise<boolean> {
   });
 }
 
-/** 只有 NSIS 安装版带更新清单，便携版没有 */
+/** NSIS 安装包附带的更新清单 */
 const updateYmlPath = (): string => path.join(process.resourcesPath, 'app-update.yml');
 
 function createWindow(): void {
@@ -100,7 +104,7 @@ function createWindow(): void {
     minHeight: 640,
     // 窗口底色跟着主题走：深色用原来的 #0c0e14，浅色用 --bg 的浅色值，
     // 否则启动瞬间和缩放窗口时会闪出一块深色
-    backgroundColor: nativeTheme.shouldUseDarkColors ? '#0c0e14' : '#f4f6fa',
+    backgroundColor: nativeTheme.shouldUseDarkColors ? '#161d19' : '#f7f6f0',
     frame: false,
     show: false,
     webPreferences: {
@@ -112,7 +116,7 @@ function createWindow(): void {
     },
   });
   // Vite 构建产物在 dist/renderer，主进程编译产物在 dist/main/main。
-  // 开发与打包（asar 内）两种模式下，从 __dirname 上溯两级都能到达 dist/renderer。
+  // 开发与打包环境使用相同的 dist 目录结构。
   // 设置 GBA_DEV_SERVER 时改连 Vite dev server，改界面代码可以热更新，不用每次重新构建。
   const devServer = process.env['GBA_DEV_SERVER'];
   if (devServer && !app.isPackaged) {
@@ -140,7 +144,7 @@ function createWindow(): void {
   // 系统深浅色切换（或 themeSource 改动）时同步窗口底色并通知界面重绘
   nativeTheme.on('updated', () => {
     if (!win || win.isDestroyed()) return;
-    win.setBackgroundColor(nativeTheme.shouldUseDarkColors ? '#0c0e14' : '#f4f6fa');
+    win.setBackgroundColor(nativeTheme.shouldUseDarkColors ? '#161d19' : '#f7f6f0');
     send('theme-changed', themeState());
   });
 }
@@ -148,8 +152,15 @@ function createWindow(): void {
 /** 扫描结果缓存：界面每次切到游戏面板都会请求，短时间内没必要重复遍历磁盘 */
 const ROM_SCAN_TTL_MS = 5000;
 let romScanCache: { at: number; entries: RomEntry[] } | null = null;
+let romScanPending: Promise<RomEntry[]> | null = null;
 /** 单次扫描最多检查多少个目录项，避免主目录文件极多时卡住 */
 const ROM_SCAN_MAX_ENTRIES = 2000;
+const ROM_STAT_CONCURRENCY = 8;
+
+function invalidateRomScan(): void {
+  romScanCache = null;
+  romScanPending = null;
+}
 
 /**
  * 递归收集目录里的 ROM。depth 为剩余下潜层数：0 表示只看本层。
@@ -159,86 +170,89 @@ async function walkRoms(
   dir: string,
   depth: number,
   budget: { left: number },
-  seen: Set<string>,
-  out: { dir: string; name: string }[],
+  visited: Map<string, number>,
+  files: Set<string>,
 ): Promise<void> {
-  if (budget.left <= 0) return;
-  let entries: import('node:fs').Dirent[];
-  try {
-    entries = await fs.readdir(dir, { withFileTypes: true });
-  } catch { return; /* 跳过不可访问目录 */ }
+  if (budget.left <= 0 || (visited.get(dir) ?? -1) >= depth) return;
+  visited.set(dir, depth);
   const subdirs: string[] = [];
-  for (const entry of entries) {
-    if (budget.left <= 0) return;
-    if (entry.isDirectory()) {
-      // 跳过隐藏目录和常见的大体量目录，避免把 node_modules 之类扫进来
-      if (depth > 0 && !entry.name.startsWith('.') && !SKIP_DIRS.has(entry.name)) {
+  try {
+    for await (const entry of await fs.opendir(dir)) {
+      budget.left--;
+      if (entry.isDirectory() && depth > 0 && !entry.name.startsWith('.') && !SKIP_DIRS.has(entry.name)) {
         subdirs.push(path.join(dir, entry.name));
+      } else if (entry.isFile() && ROM_EXT.has(path.extname(entry.name).toLowerCase())) {
+        files.add(path.join(dir, entry.name));
       }
-      continue;
+      if (budget.left <= 0) return;
     }
-    if (!entry.isFile() || !ROM_EXT.has(path.extname(entry.name).toLowerCase())) continue;
-    const full = path.join(dir, entry.name);
-    if (seen.has(full)) continue;
-    seen.add(full);
-    out.push({ dir, name: entry.name });
-    budget.left -= 1;
-  }
+  } catch { /* 跳过不可访问的目录或读不到的剩余条目 */ }
   for (const sub of subdirs) {
     if (budget.left <= 0) return;
-    await walkRoms(sub, depth - 1, budget, seen, out);
+    await walkRoms(sub, depth - 1, budget, visited, files);
   }
 }
 
-/** 扫描 ROM：已玩过的目录 + 用户主目录（开发模式下再加项目根和工作区），结合收藏/最近游玩状态 */
-async function scanRoms(force = false): Promise<RomEntry[]> {
-  if (!force && romScanCache && Date.now() - romScanCache.at < ROM_SCAN_TTL_MS) return romScanCache.entries;
-
+async function collectRoms(): Promise<RomEntry[]> {
   // 每个目录的递归深度：已玩过的目录可以更深（玩家通常按作品分类），主目录只下潜一层
-  const targets: { dir: string; depth: number }[] = [];
+  const targets = new Map<string, number>();
+  const addTarget = (dir: string, depth: number): void => {
+    targets.set(dir, Math.max(depth, targets.get(dir) ?? 0));
+  };
   const launch = await config.loadLaunchState();
-  for (const rom of launch.library) targets.push({ dir: path.dirname(rom.path), depth: 4 });
+  for (const rom of launch.library) addTarget(path.dirname(rom.path), 4);
   if (!app.isPackaged) {
     // __dirname 是 <项目根>/dist/main/main，上溯三级到项目根，再上一级是工作区
     const projectRoot = path.resolve(__dirname, '..', '..', '..');
-    targets.push({ dir: projectRoot, depth: 3 });
-    targets.push({ dir: path.dirname(projectRoot), depth: 2 });
+    addTarget(projectRoot, 3);
+    addTarget(path.dirname(projectRoot), 2);
   }
-  targets.push({ dir: app.getPath('home'), depth: 1 });
+  addTarget(app.getPath('home'), 1);
 
-  // 库条目按路径建索引：原来每个文件都 linear search 一遍整份库
   const known = new Map(launch.library.map((r) => [r.path, r]));
-  const seen = new Set<string>();
-  const files: { dir: string; name: string }[] = [];
+  // 已知 ROM 可直接检查，避免目录达到扫描上限时收藏和历史消失。
+  const files = new Set(known.keys());
+  const visited = new Map<string, number>();
   const budget = { left: ROM_SCAN_MAX_ENTRIES };
-  for (const target of targets) {
+  for (const [dir, depth] of targets) {
     if (budget.left <= 0) break;
-    await walkRoms(target.dir, target.depth, budget, seen, files);
+    await walkRoms(dir, depth, budget, visited, files);
   }
 
-  // stat 并发执行：串行 await 在目录里文件多时是秒级等待
-  const results = (await Promise.all(files.map(async ({ dir, name }) => {
-    const full = path.join(dir, name);
-    try {
-      const info = await fs.stat(full);
-      const entry = known.get(full);
-      return {
-        name,
-        path: full,
-        size: info.size,
-        mtime: info.mtimeMs,
-        favorite: entry?.favorite ?? false,
-        lastPlayed: entry?.lastPlayed ?? 0,
-      } satisfies RomEntry;
-    } catch { return null; /* 跳过不可访问文件 */ }
-  }))).filter((r): r is RomEntry => r !== null);
+  const pendingFiles = files.values();
+  const results: RomEntry[] = [];
+  await Promise.all(Array.from({ length: ROM_STAT_CONCURRENCY }, async () => {
+    for (const full of pendingFiles) {
+      try {
+        const info = await fs.stat(full);
+        if (!info.isFile()) continue;
+        const entry = known.get(full);
+        results.push({
+          name: path.basename(full), path: full, size: info.size, mtime: info.mtimeMs,
+          favorite: entry?.favorite ?? false, lastPlayed: entry?.lastPlayed ?? 0,
+        });
+      } catch { /* 跳过不可访问文件 */ }
+    }
+  }));
 
   results.sort((a, b) => {
     if (a.favorite !== b.favorite) return a.favorite ? -1 : 1;
     return (b.lastPlayed || b.mtime) - (a.lastPlayed || a.mtime);
   });
-  romScanCache = { at: Date.now(), entries: results };
   return results;
+}
+
+function scanRoms(force = false): Promise<RomEntry[]> {
+  if (romScanPending) return romScanPending;
+  if (!force && romScanCache && Date.now() - romScanCache.at < ROM_SCAN_TTL_MS) return Promise.resolve(romScanCache.entries);
+  const scan = collectRoms().then((entries) => {
+    if (romScanPending === scan) romScanCache = { at: Date.now(), entries };
+    return entries;
+  }).finally(() => {
+    if (romScanPending === scan) romScanPending = null;
+  });
+  romScanPending = scan;
+  return scan;
 }
 
 /** 用统一错误格式包装 IPC 回传 */
@@ -276,9 +290,6 @@ function asPath(value: unknown): string {
   if (typeof value !== 'string' || !value || value.length > 4096) throw new Error('参数不是合法路径');
   return normalizeRomPath(value);
 }
-function isSlot(value: unknown): value is number {
-  return Number.isInteger(value) && (value as number) >= 1 && (value as number) <= 8;
-}
 function asInt(value: unknown, min: number, max: number): number {
   const n = Number(value);
   if (!Number.isInteger(n) || n < min || n > max) throw new Error(`参数超出范围: ${String(value)}`);
@@ -294,16 +305,18 @@ function registerIpc(): void {
   ipcHandle('open-rom', async (): Promise<OpenResponse> => {
     if (!win) return null;
     const result = await dialog.showOpenDialog(win, {
-      title: ui('选择 GBA / GB / GBC ROM', 'Choose a GBA / GB / GBC ROM'),
+      title: ui('打开游戏', 'Open a game'),
       filters: [
-        { name: ui('ROM 文件', 'ROM files'), extensions: ['gba', 'gb', 'gbc'] },
+        { name: ui('游戏文件', 'Game files'), extensions: ['gba', 'gb', 'gbc'] },
         { name: ui('所有文件', 'All files'), extensions: ['*'] },
       ],
       properties: ['openFile'],
     });
     if (result.canceled || !result.filePaths.length) return null;
     try {
-      return { ok: true, ...(await session.open(result.filePaths[0], settings)) };
+      const rom = await session.open(result.filePaths[0], settings);
+      saveSync.stop();
+      return { ok: true, ...rom };
     } catch (err) {
       log.error('open-rom failed', err);
       return { ok: false, error: errorText(err) };
@@ -313,7 +326,9 @@ function registerIpc(): void {
   ipcHandle('open-path', async (e: IpcMainInvokeEvent, romPath: string): Promise<OpenResponse> => {
     try {
       assertTrusted(e);
-      return { ok: true, ...(await session.open(asPath(romPath), settings)) };
+      const rom = await session.open(asPath(romPath), settings);
+      saveSync.stop();
+      return { ok: true, ...rom };
     } catch (err) {
       log.error('open-path failed', err);
       return { ok: false, error: errorText(err) };
@@ -327,9 +342,9 @@ function registerIpc(): void {
 
   ipcHandle('set-favorite', async (e: IpcMainInvokeEvent, romPath: string, favorite: boolean): Promise<boolean> => {
     assertTrusted(e);
-    // 收藏变了，下次扫描必须重新读库
-    romScanCache = null;
-    return config.setFavorite(asPath(romPath), favorite === true);
+    const saved = await config.setFavorite(asPath(romPath), favorite === true);
+    invalidateRomScan();
+    return saved;
   });
 
   ipcHandle('get-launch-state', async (): Promise<LaunchState> => config.loadLaunchState());
@@ -386,12 +401,68 @@ function registerIpc(): void {
 
   // ---------- 存档 ----------
   // 非法槽位返回 false 而不是抛异常：调用方只关心成功与否，抛错会变成未捕获的 IPC 拒绝
-  ipcHandle('save-state', async (e: IpcMainInvokeEvent, slot: number) => { assertTrusted(e); return isSlot(slot) ? session.saveState(slot) : false; });
-  ipcHandle('load-state', async (e: IpcMainInvokeEvent, slot: number) => { assertTrusted(e); return isSlot(slot) ? session.loadState(slot) : false; });
+  ipcHandle('save-state', async (_event, slot: number) => session.saveState(slot));
+  ipcHandle('get-save-sync-status', () => saveSync.getStatus());
+  ipcHandle('stop-save-sync', () => saveSync.stop());
+  ipcHandle('start-save-sync', async (_event, direction: unknown, slot: unknown) => {
+    if (direction !== 'phone' && direction !== 'desktop') throw new Error('Invalid sync direction');
+    if (slot !== undefined) {
+      if (typeof slot !== 'number' || !isValidSlot(slot)) throw new Error('Invalid sync slot');
+      const { romPath, bytes } = await session.stateForSync(slot);
+      const rom = saveDigest(await fs.readFile(romPath));
+      if (session.currentRomPath !== romPath) throw new Error('The selected game changed');
+      const portable = bytes && portableGbaState(bytes);
+      return saveSync.start({ direction, slot, rom, bytes: portable, receive: async incoming => {
+        if (session.currentRomPath !== romPath || saveDigest(await fs.readFile(romPath)) !== rom) return false;
+        if (bytes && !portable?.equals(incoming)) {
+          const window = win;
+          if (!window || window.isDestroyed()) return false;
+          const result = await dialog.showMessageBox(window, {
+            type: 'warning',
+            message: ui(`用手机的即时存档覆盖电脑的存档位 ${slot}？`, `Replace PC slot ${slot} with the phone snapshot?`),
+            detail: ui('电脑原有的即时存档会保留备份。', 'The original PC snapshot is kept as a backup.'),
+            buttons: [ui('取消', 'Cancel'), ui('覆盖', 'Replace')],
+            defaultId: 0, cancelId: 0,
+          });
+          if (result.response !== 1) return false;
+        }
+        const applied = await session.installSyncedState(romPath, slot, incoming, bytes);
+        if (applied) send('notice', { key: 'save.stateSyncComplete' });
+        return applied;
+      } });
+    }
+    const { romPath, bytes } = await session.snapshotBatteryForSync();
+    const rom = saveDigest(await fs.readFile(romPath));
+    if (session.currentRomPath !== romPath) throw new Error('The selected game changed');
+    return saveSync.start({ direction, rom, bytes, receive: async (incoming, base) => {
+      if (session.currentRomPath !== romPath || saveDigest(await fs.readFile(romPath)) !== rom) return false;
+      const install = async () => {
+        const applied = await session.installSyncedBattery(romPath, incoming, bytes);
+        if (applied) send('notice', { key: 'save.syncComplete' });
+        return applied;
+      };
+      if (!bytes || bytes.equals(incoming) || saveDigest(bytes) === base) {
+        return install();
+      }
+      const window = win;
+      if (!window || window.isDestroyed()) return false;
+      const result = await dialog.showMessageBox(window, {
+        type: 'warning',
+        message: ui('电脑和手机的存档不同', 'The saves on your PC and phone differ'),
+        detail: ui('应用手机存档会关闭当前游戏，并备份电脑上的存档。应用后请重新打开游戏。', 'Applying the phone save closes the current game and backs up your PC save. Open the game again after applying.'),
+        buttons: [ui('保留电脑存档', 'Keep PC save'), ui('使用手机存档', 'Use phone save')],
+        defaultId: 0, cancelId: 0,
+      });
+      return result.response === 1 && install();
+    } });
+  });
+  ipcHandle('load-state', async (_event, slot: number) => session.loadState(slot));
+  ipcHandle('has-quick-state', async () => session.hasQuickState());
+  ipcHandle('save-quick-state', async (_event, romPath: unknown) => session.saveQuickState(asPath(romPath)));
+  ipcHandle('load-quick-state', async (_event, romPath: unknown) => session.loadQuickState(asPath(romPath)));
   ipcHandle('list-states', async () => session.listStates());
   ipcHandle('export-state', async (e: IpcMainInvokeEvent, slot: number): Promise<boolean> => {
     assertTrusted(e);
-    if (!isSlot(slot)) return false;
     const src = session.getStateFile(slot);
     if (!win || !src) return false;
     try { await fs.access(src); } catch { return false; }
@@ -403,18 +474,30 @@ function registerIpc(): void {
     if (result.canceled || !result.filePath) return false;
     try { await fs.copyFile(src, result.filePath); return true; } catch { return false; }
   });
-  ipcHandle('import-state', async (e: IpcMainInvokeEvent, slot: number): Promise<boolean> => {
+  ipcHandle('import-state', async (e: IpcMainInvokeEvent, slot: number): Promise<boolean | null> => {
     assertTrusted(e);
-    if (!isSlot(slot)) return false;
-    const dst = session.getStateFile(slot);
-    if (!win || !dst) return false;
-    const result = await dialog.showOpenDialog(win, {
-      title: ui(`导入到存档槽 ${slot}`, `Import into save slot ${slot}`),
-      filters: [{ name: 'mGBA', extensions: ['ss0'] }],
-      properties: ['openFile'],
+    const owner = win;
+    if (!owner || !isValidSlot(slot)) return false;
+    return session.importState(slot, async () => {
+      const result = await dialog.showOpenDialog(owner, {
+        title: ui(`导入到存档槽 ${slot}`, `Import into save slot ${slot}`),
+        filters: [{ name: 'mGBA', extensions: ['ss0'] }],
+        properties: ['openFile'],
+      });
+      return result.canceled ? null : result.filePaths[0] ?? null;
+    }, async () => {
+      if (owner.isDestroyed()) return false;
+      const { response } = await dialog.showMessageBox(owner, {
+        type: 'warning',
+        message: ui(`用导入文件覆盖存档槽 ${slot}？`, `Overwrite save slot ${slot} with the imported file?`),
+        detail: ui('覆盖后无法恢复原来的即时存档。', 'The current save in this slot will be replaced.'),
+        buttons: [ui('取消', 'Cancel'), ui('覆盖', 'Overwrite')],
+        defaultId: 0,
+        cancelId: 0,
+        noLink: true,
+      });
+      return response === 1;
     });
-    if (result.canceled || !result.filePaths.length) return false;
-    try { await fs.copyFile(result.filePaths[0], dst); return true; } catch { return false; }
   });
   ipcHandle('export-sram', async () => session.exportSram());
   // 渲染层不能直接下载文件：导出统一由主进程弹原生对话框写盘
@@ -474,7 +557,7 @@ function registerIpc(): void {
     send('settings-changed', settings);
     return settings;
   });
-  ipcHandle('get-data-dir', async () => ({ path: paths.dataDir, portable: paths.portable }));
+  ipcHandle('get-data-dir', async () => ({ path: paths.dataDir }));
 
   // ---------- 主题 ----------
   // 界面拿不到系统深浅色偏好（沙箱里没有原生能力），只能问主进程；
@@ -525,8 +608,8 @@ function registerMenu(): void {
       { label: '退出', accelerator: 'Ctrl+Q', click: () => app.quit() },
     ]},
     { label: '视图', submenu: [
-      { label: '全屏', accelerator: 'F11', click: () => { void applyWindowFullScreen(!(win?.isFullScreen() ?? false)); } },
-      { label: '开发者工具', accelerator: 'F12', click: () => win?.webContents.toggleDevTools() },
+    { label: '全屏', accelerator: FIXED_SHORTCUTS.fullscreen, click: () => { void applyWindowFullScreen(!(win?.isFullScreen() ?? false)); } },
+    { label: '开发者工具', accelerator: FIXED_SHORTCUTS.devTools, click: () => win?.webContents.toggleDevTools() },
     ]},
   ]));
 }
@@ -566,7 +649,8 @@ if (!gotTheLock) {
     win.focus();
   });
   app.whenReady().then(async () => {
-    paths = new PathService();
+    paths = new PathService(app.getPath('userData'));
+    saveSync = new SaveSync(paths.dataDir);
     paths.ensureDirs();
     log = new LogService(paths);
     log.init();
@@ -575,7 +659,10 @@ if (!gotTheLock) {
     settings = await config.loadSettings();
     // 必须赶在创建窗口之前：窗口底色和 nativeTheme 的初值都依赖它
     applyThemeMode(settings.theme);
-    session = new EmulatorSession(paths, config, log, send, (msg) => {
+    session = new EmulatorSession(paths, config, log, (channel, payload) => {
+      if (channel === 'rom-opened') invalidateRomScan();
+      send(channel, payload);
+    }, (msg) => {
       send('playback-error', msg);
     });
 

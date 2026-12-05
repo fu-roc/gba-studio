@@ -37,8 +37,10 @@ describe('EmulatorSession 并发', () => {
     config = new ConfigService(fakePaths);
     session = new EmulatorSession(fakePaths, config, { info: vi.fn(), warn: vi.fn(), error: vi.fn() } as any, () => {}, () => {});
     // 绕过需要真实模拟核心的加载流程，只测队列本身
-    (session as any).emu = {};
+    (session as any).emu = { close: async () => {} };
+    (session as any).romPath = path.join(tmpDir, 'a.gba');
     (session as any).gameCode = 'BPEE';
+    (session as any).cheatReady = true;
   });
 
   afterEach(async () => { await fs.rm(tmpDir, { recursive: true, force: true }); });
@@ -84,5 +86,54 @@ describe('EmulatorSession 并发', () => {
     const updated = await session.updateCheat(rule.id, { value: -1, label: 'y'.repeat(80) } as any);
     expect(updated?.value).toBe(0xFFFFFFFF);
     expect(updated?.label.length).toBe(40);
+  });
+
+  it('正在保存金手指时切换游戏，写入仍归原 ROM', async () => {
+    const first = (session as any).romPath;
+    const second = path.join(tmpDir, 'b.gba');
+    const saveCheats = config.saveCheats.bind(config);
+    let started!: () => void;
+    let finish!: () => void;
+    const saving = new Promise<void>((resolve) => { started = resolve; });
+    const allowWrite = new Promise<void>((resolve) => { finish = resolve; });
+    vi.spyOn(config, 'saveCheats').mockImplementationOnce(async (rules) => {
+      started();
+      await allowWrite;
+      await saveCheats(rules);
+    });
+    const add = session.addCheat({ label: 'A', address: 0x02000000, width: 8, value: 1, enabled: true });
+    await saving;
+    await session.close(false, true, false);
+    (session as any).emu = {};
+    (session as any).romPath = second;
+    (session as any).gameCode = 'BPEE';
+    const loading = (session as any).loadCheats();
+    finish();
+    await Promise.all([add, loading]);
+    expect(session.listCheats()).toEqual([]);
+    expect(await config.loadCheats()).toMatchObject([{ label: 'A', romPath: first }]);
+  });
+
+  it('在途 tick 使用提交时的帧数记账', async () => {
+    let started!: () => void;
+    let finish!: () => void;
+    const ticking = new Promise<void>((resolve) => { started = resolve; });
+    const allowTick = new Promise<void>((resolve) => { finish = resolve; });
+    const tick = vi.fn(async () => {
+      started();
+      await allowTick;
+      return { buffer: Buffer.alloc(4), width: 1, height: 1, strideBytes: 4, frameIndex: 1 };
+    });
+    (session as any).emu = { controls: { tick } };
+    (session as any).token = 1;
+    (session as any).running = true;
+    const running = (session as any).frameLoop(1);
+    await ticking;
+    session.setSpeed(8);
+    const paused = session.pause();
+    finish();
+    await running;
+    expect(tick).toHaveBeenCalledWith(1);
+    expect(await paused).toBe(1);
   });
 });

@@ -3,7 +3,6 @@ name: Release
 on:
   push:
     tags: ['v*']
-  workflow_dispatch:
 
 permissions:
   contents: write
@@ -12,9 +11,9 @@ jobs:
   build:
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
           node-version: 22
           cache: npm
@@ -22,23 +21,34 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
-      - name: Typecheck, lint, test
+      - name: Check release version
         run: |
-          npm run typecheck
-          npm run lint
-          npm test
+          $version = (Get-Content package.json -Raw | ConvertFrom-Json).version
+          if ($env:GITHUB_REF_NAME -cne "v$version") { throw "Tag must match package.json version v$version" }
 
-      - name: Build and publish
-        run: npm run build && npx electron-builder --win nsis portable --publish always
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      - name: Typecheck, lint, test
+        run: npm run typecheck && npm run lint && npm test
+
+      - name: Build Windows installer
+        run: npm run build && npx electron-builder --win nsis --publish never
+
+      - name: Smoke test packaged app
+        run: node tests/e2e/verify-packaged.cjs
 
       - name: Upload artifacts
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: gba-studio-windows
           path: |
-            release/*.exe
-            release/*.blockmap
-            release/latest*.yml
-          if-no-files-found: warn
+            release/GBA-Studio-*-x64.exe
+            release/GBA-Studio-*-x64.exe.blockmap
+            release/latest.yml
+          if-no-files-found: error
+
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          $tag = $env:GITHUB_REF_NAME
+          $installer = "release/GBA-Studio-$($tag.Substring(1))-x64.exe"
+          gh release create $tag $installer "$installer.blockmap" release/latest.yml --verify-tag --title "GBA Studio $($tag.Substring(1))" --generate-notes

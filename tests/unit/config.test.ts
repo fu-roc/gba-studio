@@ -79,6 +79,11 @@ describe('ConfigService', () => {
     expect(sanitizeSettings(undefined).speedPresets).toEqual(DEFAULT_SETTINGS.speedPresets);
   });
 
+  it('恢复被固定快捷键占用的旧绑定，同时保留其他自定义键', () => {
+    const loaded = sanitizeSettings({ keyMap: { Space: 'A', KeyQ: 'B', F11: 'START' } });
+    expect(loaded.keyMap).toEqual({ KeyZ: 'A', KeyQ: 'B', Enter: 'START' });
+  });
+
   it('长按倍速取整并收敛到 1–16，非法值回退默认', () => {
     expect(DEFAULT_SETTINGS.boostSpeed).toBe(8);
     expect(sanitizeSettings({ boostSpeed: 4.4 }).boostSpeed).toBe(4);

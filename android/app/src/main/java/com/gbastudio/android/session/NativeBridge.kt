@@ -13,6 +13,9 @@ internal object NativeBridge {
 
     external fun nativeBuildId(): String
 
+    /** Returns 0 for unrecognized contents, 1 for GBA, 2 for GB and 3 for GBC. */
+    external fun nativeProbeRom(path: String): Int
+
     external fun nativeCreate(): Long
 
     external fun nativeDestroy(handle: Long)
@@ -41,6 +44,7 @@ internal object NativeBridge {
     external fun nativeSetSpeed(handle: Long, speed: Int)
 
     external fun nativeSetMuted(handle: Long, muted: Boolean)
+    external fun nativeSetFastForwardAudio(handle: Long, volume: Float, muteHighSpeed: Boolean)
 
     external fun nativeSetInput(handle: Long, mask: Int)
 

@@ -4,7 +4,7 @@
 
 本项目采用 **MIT 开源许可证**，源码托管在 GitHub 公开仓库（计划），因此可以使用 SignPath 等面向开源项目的免费代码签名服务。
 
-**在拿到签名证书之前**，发布的安装器 / 便携版是未签名的，Windows 会显示 SmartScreen 警告。这是正常现象，不影响功能。
+当前发布的安装器为未签名构建，Windows 可能显示 SmartScreen 警告。
 
 ## 用户遇到 SmartScreen 提示时
 

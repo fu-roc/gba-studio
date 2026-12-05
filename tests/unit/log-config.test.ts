@@ -9,7 +9,6 @@ const fakePaths = (dir: string) => ({
   logsDir: path.join(dir, 'logs'),
   logFile: path.join(dir, 'logs', 'gba-studio.log'),
   dataDir: dir,
-  portable: false,
   settingsFile: path.join(dir, 'settings.json'),
   launchFile: path.join(dir, 'launch.json'),
   cheatsFile: path.join(dir, 'cheats.json'),

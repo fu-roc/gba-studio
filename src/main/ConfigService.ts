@@ -2,6 +2,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import type { AppSettings, LaunchState, LibraryRom, CheatRule, ThemeMode } from '../shared/types.js';
 import { DEFAULT_SETTINGS } from '../shared/types.js';
+import { isReservedGameKey } from '../shared/shortcuts.js';
 import { normalizeRomPath } from './paths.js';
 import type { PathService } from './paths.js';
 
@@ -30,17 +31,27 @@ export function sanitizeSettings(raw: unknown): AppSettings {
   const src = (raw && typeof raw === 'object' ? raw : {}) as Record<string, unknown>;
   const bool = (value: unknown, fallback: boolean): boolean => (typeof value === 'boolean' ? value : fallback);
   // 键位是整体替换而不是和默认值合并：用户改过的键位就只留改过的那些，
-  // 合并会把旧键位留在映射里，按旧键仍然生效。空对象/损坏值才回退到默认键位。
+  // 合并会把旧键位留在映射里，按旧键仍然生效。被固定快捷键占用的旧绑定尽量恢复默认键。
   const keyMap: Record<string, string> = {};
+  const displaced = new Set<string>();
   if (src.keyMap && typeof src.keyMap === 'object') {
     for (const [code, button] of Object.entries(src.keyMap as Record<string, unknown>)) {
-      if (typeof button === 'string' && button) keyMap[code] = button;
+      if (typeof button !== 'string' || !button) continue;
+      if (isReservedGameKey(code)) displaced.add(button);
+      else keyMap[code] = button;
     }
   }
   if (!Object.keys(keyMap).length) Object.assign(keyMap, DEFAULT_SETTINGS.keyMap);
+  for (const [code, button] of Object.entries(DEFAULT_SETTINGS.keyMap)) {
+    if (displaced.has(button) && !keyMap[code] && !Object.values(keyMap).includes(button)) {
+      keyMap[code] = button;
+    }
+  }
   return {
     language: src.language === 'en-US' ? 'en-US' : 'zh-CN',
     volume: clamp(src.volume, DEFAULT_SETTINGS.volume, 0, 1),
+    fastForwardVolume: clamp(src.fastForwardVolume, DEFAULT_SETTINGS.fastForwardVolume, 0, 1),
+    muteHighSpeed: bool(src.muteHighSpeed, DEFAULT_SETTINGS.muteHighSpeed),
     muted: bool(src.muted, DEFAULT_SETTINGS.muted),
     speed: Math.round(clamp(src.speed, DEFAULT_SETTINGS.speed, 1, 16)),
     boostSpeed: Math.round(clamp(src.boostSpeed, DEFAULT_SETTINGS.boostSpeed, 1, 16)),
@@ -271,7 +282,7 @@ export class ConfigService {
     return true;
   }
 
-  /** 全部金手指规则，含所有游戏；按游戏筛选由 EmulatorSession 负责 */
+  /** 全部金手指规则，按 ROM 筛选由 EmulatorSession 负责。 */
   async loadCheats(): Promise<CheatRule[]> {
     try {
       const parsed: unknown = JSON.parse(await fs.readFile(this.paths.cheatsFile, 'utf-8'));
@@ -286,6 +297,7 @@ export class ConfigService {
       await writeJsonAtomic(this.paths.cheatsFile, cheats);
     } catch (err) {
       this.report('save cheats failed', err);
+      throw err;
     }
   }
 }

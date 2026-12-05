@@ -81,7 +81,6 @@ struct GBA {
 
 	struct GBATimer timers[4];
 
-	int springIRQ;
 	struct mTimingEvent irqEvent;
 
 	uint32_t biosChecksum;
@@ -91,6 +90,7 @@ struct GBA {
 	struct GBALuminanceSource* luminanceSource;
 	struct mRTCSource* rtcSource;
 	struct mRumble* rumble;
+	int32_t lastRumble;
 
 	bool isPristine;
 	size_t pristineRomSize;
@@ -154,7 +154,15 @@ void GBAHalt(struct GBA* gba);
 void GBAStop(struct GBA* gba);
 void GBADebug(struct GBA* gba, uint16_t value);
 
-#ifdef USE_DEBUGGERS
+void GBAInterrupt(struct GBA* gba);
+
+#ifdef USE_ELF
+struct ELF;
+
+bool GBAVerifyELFEntry(struct ELF* elf, uint32_t target);
+#endif
+
+#ifdef ENABLE_DEBUGGERS
 struct mDebugger;
 void GBAAttachDebugger(struct GBA* gba, struct mDebugger* debugger);
 void GBADetachDebugger(struct GBA* gba);
@@ -176,8 +184,7 @@ void GBAUnloadMB(struct GBA* gba);
 
 bool GBALoadNull(struct GBA* gba);
 
-void GBAGetGameCode(const struct GBA* gba, char* out);
-void GBAGetGameTitle(const struct GBA* gba, char* out);
+void GBAGetGameInfo(const struct GBA* gba, struct mGameInfo* info);
 
 void GBATestKeypadIRQ(struct GBA* gba);
 

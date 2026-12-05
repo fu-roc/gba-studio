@@ -9,6 +9,11 @@ import androidx.activity.viewModels
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.lifecycle.lifecycleScope
 import androidx.navigation.NavType
@@ -44,8 +49,15 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        val settings = getSharedPreferences("settings", Context.MODE_PRIVATE)
 
         setContent {
+            var buttonVibration by remember { mutableStateOf(settings.getBoolean("button_vibration", true)) }
+            var fastForwardVolume by remember { mutableStateOf(settings.getFloat("fast_forward_volume", 0.5f).coerceIn(0f, 1f)) }
+            var muteHighSpeed by remember { mutableStateOf(settings.getBoolean("mute_high_speed", true)) }
+            LaunchedEffect(fastForwardVolume, muteHighSpeed) {
+                container.session.setFastForwardAudio(fastForwardVolume, muteHighSpeed)
+            }
             GbaStudioTheme {
                 Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
                     val navController = rememberNavController()
@@ -59,7 +71,22 @@ class MainActivity : ComponentActivity() {
                         }
                         composable("settings") {
                             SettingsScreen(
+                                buttonVibration = buttonVibration,
+                                onButtonVibration = { enabled ->
+                                    settings.edit().putBoolean("button_vibration", enabled).apply()
+                                    buttonVibration = enabled
+                                },
                                 language = LocaleManager.current(this@MainActivity),
+                                fastForwardVolume = fastForwardVolume,
+                                onFastForwardVolume = { volume ->
+                                    fastForwardVolume = volume
+                                    settings.edit().putFloat("fast_forward_volume", volume).apply()
+                                },
+                                muteHighSpeed = muteHighSpeed,
+                                onMuteHighSpeed = { enabled ->
+                                    muteHighSpeed = enabled
+                                    settings.edit().putBoolean("mute_high_speed", enabled).apply()
+                                },
                                 onLanguage = { tag ->
                                     LocaleManager.set(this@MainActivity, tag)
                                     // Recreate so every screen re-resolves its strings.
@@ -74,6 +101,7 @@ class MainActivity : ComponentActivity() {
                         ) { entry ->
                             val sha = entry.arguments?.getString("sha").orEmpty()
                             GameRoute(
+                                buttonVibration = buttonVibration,
                                 container = container,
                                 sha256 = sha,
                                 onExit = { navController.popBackStack("library", inclusive = false) },

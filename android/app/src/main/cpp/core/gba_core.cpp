@@ -1,5 +1,5 @@
 // GBA Studio Android - mGBA-backed emulation core.
-// Upstream: mGBA 0.10.5 (MPL-2.0); see third_party/mgba/.
+// Upstream: mGBA 0.11 (MPL-2.0); see third_party/mgba/.
 //
 // Threading contract: the core struct is only touched by the emulation thread
 // or by control calls holding coreMutex_. Frames and audio are published
@@ -17,7 +17,6 @@
 #include <cstdlib>
 #include <cstring>
 
-#include <mgba/core/blip_buf.h>
 #include <mgba/core/core.h>
 #include <mgba/core/interface.h>
 #include <mgba/gba/core.h>
@@ -36,10 +35,9 @@ constexpr size_t kFrameStride = kGBAWidth;
 constexpr size_t kFrameCapacity = kFrameStride * kGBAHeight;
 constexpr size_t kAudioRingSamples = 16384;  // interleaved int16
 constexpr unsigned kOutputSampleRate = 48000;
-constexpr size_t kGBInternalSamples = 512;
-constexpr size_t kMaxInternalSamples = 0x4000;
+constexpr size_t kCoreAudioFrames = 512;
 
-const char* kBuildId = "mGBA-0.10.5+gba-studio-android-1";
+const char* kBuildId = "mGBA-0.11-134f589+gba-studio-android-1";
 
 // Maps our portable mask onto mGBA's key bits (GBAKey / GBKey share the
 // first eight positions; only GBA has shoulders).
@@ -68,14 +66,14 @@ struct AvStreamHost {
   EmulatorCore* owner;
 };
 
-void PostVideoFrameThunk(struct mAVStream* stream, const color_t* buffer, size_t stride) {
+void PostVideoFrameThunk(struct mAVStream* stream, const mColor* buffer, size_t stride) {
   auto* host = reinterpret_cast<AvStreamHost*>(stream);
   if (host->owner) host->owner->OnVideoFrame(buffer, stride);
 }
 
-void PostAudioBufferThunk(struct mAVStream* stream, blip_t* left, blip_t* right) {
+void PostAudioBufferThunk(struct mAVStream* stream, mAudioBuffer* source) {
   auto* host = reinterpret_cast<AvStreamHost*>(stream);
-  if (host->owner) host->owner->OnAudioBuffer(left, right);
+  if (host->owner) host->owner->OnAudioBuffer(source);
 }
 
 void SavedataUpdatedThunk(void* context) {
@@ -98,10 +96,14 @@ EmulatorCore::EmulatorCore() {
   callbacks_.savedataUpdated = SavedataUpdatedThunk;
   audioRing_.assign(kAudioRingSamples, 0);
   frameBuffer_.assign(kFrameCapacity, 0);
+  mAudioBufferInit(&resampledAudio_, kAudioRingSamples / 2, 2);
+  mAudioResamplerInit(&resampler_, mINTERPOLATOR_SINC);
 }
 
 EmulatorCore::~EmulatorCore() {
   Close();
+  mAudioResamplerDeinit(&resampler_);
+  mAudioBufferDeinit(&resampledAudio_);
   delete reinterpret_cast<AvStreamHost*>(stream_);
 }
 
@@ -136,39 +138,16 @@ OpenResult EmulatorCore::Open(const std::string& romPath, const std::vector<uint
   hasFrame_ = false;
   frameSequence_ = 0;
 
-  core->setVideoBuffer(core, reinterpret_cast<color_t*>(frameBuffer_.data()), kFrameStride);
+  core->setVideoBuffer(core, frameBuffer_.data(), kFrameStride);
   core->setAVStream(core, stream_);
   core->addCoreCallbacks(core, &callbacks_);
 
-  // The audio channel blip buffers are created by core->init and carry a
-  // hardcoded 96 kHz rate; they must be re-rated to the device rate.
-  audioLeft_ = core->getAudioChannel(core, 0);
-  audioRight_ = core->getAudioChannel(core, 1);
-  if (audioLeft_ && audioRight_) {
-    const double sourceRate = static_cast<double>(core->frequency(core));
-    blip_set_rates(audioLeft_, sourceRate, kOutputSampleRate);
-    blip_set_rates(audioRight_, sourceRate, kOutputSampleRate);
-    const double samplesPerFrame =
-        (static_cast<double>(kOutputSampleRate) * core->frameCycles(core)) / sourceRate;
-    audioSamplesPerFrame_ = static_cast<size_t>(samplesPerFrame) + 1;
-    size_t internal = isGba ? audioSamplesPerFrame_ * 2 : kGBInternalSamples;
-    internal = std::min(internal, kMaxInternalSamples);
-    core->setAudioBufferSize(core, internal);
-  }
-
-  // Attaching the battery before loadROM lets the core pick up the saved
-  // data size as soon as the cartridge type is detected. Ownership of the
-  // VFile passes to the core, which closes it on teardown.
-  if (!battery.empty()) {
-    struct VFile* sav = VFileMemChunk(battery.data(), battery.size());
-    if (sav) core->loadSave(core, sav);
-  }
+  core->setAudioBufferSize(core, kCoreAudioFrames);
 
   if (!core->loadROM(core, rom)) {
     mCoreConfigDeinit(&core->config);
     // deinit() frees the core struct itself; freeing it here would double free.
     core->deinit(core);
-    rom->close(rom);
     result.error = "rom_load_failed";
     return result;
   }
@@ -176,8 +155,21 @@ OpenResult EmulatorCore::Open(const std::string& romPath, const std::vector<uint
   // owned by the core from here on; closing it again would free it twice and
   // fault inside GBAUnloadROM during teardown.
 
-  char title[16] = {0};
-  core->getGameTitle(core, title);
+  // loadROM unloads the previous cartridge and its save. Attach the new save
+  // only after that step, before reset probes the cartridge hardware.
+  if (!battery.empty()) {
+    struct VFile* sav = VFileMemChunk(battery.data(), battery.size());
+    if (!sav || !core->loadSave(core, sav)) {
+      if (sav) sav->close(sav);
+      mCoreConfigDeinit(&core->config);
+      core->deinit(core);
+      result.error = "battery_load_failed";
+      return result;
+    }
+  }
+
+  mGameInfo gameInfo{};
+  core->getGameInfo(core, &gameInfo);
 
   core_ = core;
   // loadROM only maps the cartridge; the CPU starts at its reset vector here.
@@ -193,7 +185,7 @@ OpenResult EmulatorCore::Open(const std::string& romPath, const std::vector<uint
   result.width = static_cast<int>(width_);
   result.height = static_cast<int>(height_);
   result.coreBuildId = coreBuildId_;
-  result.title = title;
+  result.title = gameInfo.title;
   return result;
 }
 
@@ -213,8 +205,6 @@ void EmulatorCore::DestroyCoreLocked() {
   // dangling afterwards, so it must not be freed a second time here.
   core_->deinit(core_);
   core_ = nullptr;
-  audioLeft_ = nullptr;
-  audioRight_ = nullptr;
   hasFrame_ = false;
   ResetAudioLocked();
 }
@@ -233,30 +223,47 @@ void EmulatorCore::Stop() {
   }
   stopRequested_.store(true, std::memory_order_release);
   if (thread_.joinable()) thread_.join();
+  std::lock_guard<std::mutex> coreLock(coreMutex_);
+  ApplySpeedLocked();
+  std::lock_guard<std::mutex> audioLock(audioMutex_);
+  ResetAudioLocked();
 }
 
 void EmulatorCore::SetSpeed(int speed) {
   if (speed != 1 && speed != 2 && speed != 4) speed = 1;
-  speed_.store(speed, std::memory_order_release);
-  // Samples buffered at the old rate would play back as a pitch jump.
-  std::lock_guard<std::mutex> lock(audioMutex_);
+  std::lock_guard<std::mutex> coreLock(coreMutex_);
+  if (speed_.exchange(speed, std::memory_order_acq_rel) == speed) return;
+  ApplySpeedLocked();
+  std::lock_guard<std::mutex> audioLock(audioMutex_);
   ResetAudioLocked();
 }
 
 void EmulatorCore::ApplySpeedLocked() {
   if (!core_) return;
-  const bool isGba = platform_ == PLATFORM_GBA;
-  size_t internal = isGba ? audioSamplesPerFrame_ * 2 : kGBInternalSamples;
-  internal = std::min(internal, kMaxInternalSamples);
-  core_->setAudioBufferSize(core_, internal);
+  mAudioBufferClear(core_->getAudioBuffer(core_));
+  mAudioBufferClear(&resampledAudio_);
+  resampler_.timestamp = 0;
+  mAudioResamplerSetDestination(&resampler_, &resampledAudio_, kOutputSampleRate);
+  tempo_.Reset();
+  fadeFrames_ = kOutputSampleRate / 250;
 }
 
 void EmulatorCore::SetMuted(bool muted) {
-  muted_.store(muted, std::memory_order_release);
-  if (muted) {
-    std::lock_guard<std::mutex> lock(audioMutex_);
-    ResetAudioLocked();
-  }
+  std::lock_guard<std::mutex> coreLock(coreMutex_);
+  if (muted_.exchange(muted, std::memory_order_acq_rel) == muted) return;
+  ApplySpeedLocked();
+  std::lock_guard<std::mutex> lock(audioMutex_);
+  ResetAudioLocked();
+}
+
+void EmulatorCore::SetFastForwardAudio(float volume, bool muteHighSpeed) {
+  std::lock_guard<std::mutex> coreLock(coreMutex_);
+  fastForwardVolume_ = std::clamp(volume, 0.0f, 1.0f);
+  muteHighSpeed_ = muteHighSpeed;
+  if (speed_.load() == 1) return;
+  ApplySpeedLocked();
+  std::lock_guard<std::mutex> lock(audioMutex_);
+  ResetAudioLocked();
 }
 
 void EmulatorCore::SetInput(uint32_t mask) {
@@ -287,7 +294,12 @@ size_t EmulatorCore::ReadAudio(int16_t* out, size_t frames) {
     std::memset(out, 0, frames * 2 * sizeof(int16_t));
     return frames;
   }
-  std::lock_guard<std::mutex> lock(audioMutex_);
+  std::unique_lock<std::mutex> lock(audioMutex_, std::try_to_lock);
+  if (!lock.owns_lock()) {
+    std::memset(out, 0, frames * 2 * sizeof(int16_t));
+    audioUnderruns_.fetch_add(1, std::memory_order_relaxed);
+    return 0;
+  }
   size_t read = audioRead_.load(std::memory_order_relaxed);
   const size_t write = audioWrite_.load(std::memory_order_acquire);
   size_t produced = 0;
@@ -318,20 +330,30 @@ void EmulatorCore::OnVideoFrame(const void* buffer, size_t stride) {
   ++frameSequence_;
 }
 
-void EmulatorCore::OnAudioBuffer(blip_t* left, blip_t* right) {
-  if (!left || !right) return;
-  const int avail = blip_samples_avail(left);
-  if (avail <= 0) return;
+void EmulatorCore::OnAudioBuffer(mAudioBuffer* source) {
+  if (!core_ || !source) return;
+  const int speed = speed_.load();
+  if (muted_.load() || (speed > 1 && (fastForwardVolume_ == 0 || (speed >= 4 && muteHighSpeed_)))) {
+    mAudioBufferClear(source);
+    return;
+  }
+  mAudioResamplerSetSource(&resampler_, source, core_->audioSampleRate(core_), true);
+  mAudioResamplerProcess(&resampler_);
+  const size_t available = mAudioBufferAvailable(&resampledAudio_);
+  if (!available) return;
   static thread_local std::vector<int16_t> scratch;
-  scratch.resize(static_cast<size_t>(avail) * 2);
-  const int gotLeft = blip_read_samples(left, scratch.data(), avail, 1);
-  const int gotRight = blip_read_samples(right, scratch.data() + 1, avail, 1);
-  const int frames = std::min(gotLeft, gotRight);
-  if (frames <= 0) return;
+  scratch.resize(available * 2);
+  scratch.resize(mAudioBufferRead(&resampledAudio_, scratch.data(), available) * 2);
+  if (scratch.empty()) return;
+  const auto& samples = speed == 1 ? scratch : tempo_.Push(scratch.data(), scratch.size() / 2, speed);
+  constexpr float kFadeFrames = kOutputSampleRate / 250;
+  const float volume = speed == 1 ? 1.0f : fastForwardVolume_;
   std::lock_guard<std::mutex> lock(audioMutex_);
-  for (int i = 0; i < frames; ++i) {
-    PushSampleLocked(scratch[static_cast<size_t>(i) * 2],
-                     scratch[static_cast<size_t>(i) * 2 + 1]);
+  for (size_t i = 0; i < samples.size(); i += 2) {
+    const float gain = volume * (1.0f - fadeFrames_ / kFadeFrames);
+    if (fadeFrames_) --fadeFrames_;
+    PushSampleLocked(static_cast<int16_t>(samples[i] * gain),
+                     static_cast<int16_t>(samples[i + 1] * gain));
   }
 }
 
@@ -400,29 +422,42 @@ bool EmulatorCore::RestoreState(const std::vector<uint8_t>& payload, std::string
     return false;
   }
   const size_t expected = core_->stateSize(core_);
-  if (expected != 0 && payload.size() != expected) {
+  if (expected == 0 || payload.size() != expected) {
     if (error) *error = "state_size_mismatch";
     return false;
   }
+  std::vector<uint8_t> rollback(expected);
+  if (!core_->saveState(core_, rollback.data())) {
+    if (error) *error = "state_save_failed";
+    return false;
+  }
   if (!core_->loadState(core_, payload.data())) {
+    core_->loadState(core_, rollback.data());
     if (error) *error = "state_load_failed";
     return false;
   }
-  batteryDirty_.store(true, std::memory_order_release);
+  ApplySpeedLocked();
+  std::lock_guard<std::mutex> audioLock(audioMutex_);
+  ResetAudioLocked();
   return true;
 }
 
 void EmulatorCore::RunLoop() {
-  const int64_t frameNsBase = 1000000000LL / 60;
+  const int64_t frameNsBase = 1000000000LL * core_->frameCycles(core_) / core_->frequency(core_);
   auto clock = []() {
     return std::chrono::duration_cast<std::chrono::nanoseconds>(
                std::chrono::steady_clock::now().time_since_epoch())
         .count();
   };
   int64_t nextFrame = clock();
+  int previousSpeed = speed_.load(std::memory_order_acquire);
 
   while (!stopRequested_.load(std::memory_order_acquire)) {
     const int speed = speed_.load(std::memory_order_acquire);
+    if (speed != previousSpeed) {
+      nextFrame = clock();
+      previousSpeed = speed;
+    }
     {
       std::lock_guard<std::mutex> lock(coreMutex_);
       if (!core_) break;

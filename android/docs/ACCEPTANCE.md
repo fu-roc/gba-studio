@@ -1,5 +1,39 @@
 # Acceptance record
 
+## Android interface build · 2026-12-03
+
+The ARM64 and x86_64 debug APKs build successfully. Verified on the API 34
+emulator that system Back opens pause, loading a filled slot asks for
+confirmation, all four slots fit in landscape with both footer actions
+visible, and returning to the library completes. Verified that choosing a GBA
+save opens the confirmation for the matching game and cancel leaves the
+existing file's SHA-256 unchanged.
+
+| APK | Bytes | SHA-256 |
+| --- | ---: | --- |
+| `app-arm64-debug.apk` | 61,282,263 | `750d8e234307038d714a45f4873a97e4dbdfec938e811f84709f499547a70014` |
+| `app-emulator-debug.apk` | 61,105,485 | `ff5ff46527deb7a521defc944b498015a375b6beddae0e83994a8909c12ce0d4` |
+
+## Android handoff build · 2026-12-02
+
+The results below were rechecked for this build. The older device observations
+are kept in the historical record that follows.
+
+| Check | Result |
+| --- | --- |
+| Windows Gradle Wrapper | `:app:testArm64DebugUnitTest :app:assembleArm64Debug :app:assembleEmulatorDebug :app:assembleEmulatorDebugAndroidTest` succeeded, offline with the configured SDK cache |
+| JVM regression tests | 31 passed, including invalid savestate build IDs and preserving the previous backup on identical writes |
+| Android emulator API 34 | 3 instrumented tests passed. GBA gameplay and state restore, header recognition and frame output for GB/GBC, and local battery save restore on GBA, GB and GBC |
+| System file picker and Windows battery interop | Used a self-authored GBA SRAM fixture. On Android, imported the ROM and a raw save with counter 42, played and exported counter 43 through the system picker. The Windows desktop core loaded 43 and wrote 44. Imported the Windows output through the Android picker and opened the pause menu with the system Back key, which flushed counter 45 |
+| Android ARM64 phone | Untested. Phone audio, controller hardware, performance, 16 KB runtime, and interop through the released Windows GUI with a commercial ROM remain open |
+
+| APK | Bytes | SHA-256 |
+| --- | ---: | --- |
+| `app-arm64-debug.apk` | 61,566,055 | `f17582b1f5c3b352c5e4084c54b7e1ae9824c2b96c09b8116f6e59ed003569fe` |
+| `app-emulator-debug.apk` | 61,389,325 | `ed5d5eeb60e23df94bf9b292bc37c7c6aaa4bca56f25b5317b489626acc23749` |
+
+## Historical test run
+
 Status legend: **Pass** (observed on a device), **Fail** (observed wrong
 behaviour), **Untested** (not observed, reason given). A feature is only marked
 Pass after it was exercised on a running build.
@@ -17,7 +51,7 @@ Pass after it was exercised on a running build.
 | NDK | 26.1.10909125 |
 | CMake | 3.22.1 |
 | Gradle | 8.13 |
-| mGBA | 0.10.5 (GPL-3.0), `COLOR_16_BIT` + `COLOR_5_6_5` |
+| mGBA | 0.10.5 (MPL-2.0), `COLOR_16_BIT` + `COLOR_5_6_5` |
 | Oboe | 1.9.0 (Apache-2.0) |
 | STL | `c++_static` (see "16 KB pages" below) |
 

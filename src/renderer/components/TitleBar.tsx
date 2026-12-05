@@ -1,14 +1,15 @@
-import React, { useEffect, useState } from 'react';
+import { useEffect, useState } from 'react';
 import { useI18n } from '../i18n';
 import { api } from '../hooks/useApi';
 import type { RomInfo } from '../../shared/types';
+import { IconGame } from './Icons';
 
 interface Props {
   romInfo: RomInfo | null;
-  version: string;
+  showGame: boolean;
 }
 
-export function TitleBar({ romInfo, version }: Props) {
+export function TitleBar({ romInfo, showGame }: Props) {
   const { t } = useI18n();
   const [maximized, setMaximized] = useState(false);
   useEffect(() => api.onWinMaximized(setMaximized), []);
@@ -18,15 +19,11 @@ export function TitleBar({ romInfo, version }: Props) {
   return (
     <header className="titlebar">
       <div className="brand">
-        <div className="logo">
-          <svg viewBox="0 0 24 24" fill="none"><path d="M6 8h12a4 4 0 0 1 4 4v1a4 4 0 0 1-4 4h-1.2a2 2 0 0 1-1.6-.8l-.8-1.1a2 2 0 0 0-1.6-.8h-2.6a2 2 0 0 0-1.6.8l-.8 1.1a2 2 0 0 1-1.6.8H6a4 4 0 0 1-4-4v-1a4 4 0 0 1 4-4Z" stroke="#fff" strokeWidth="1.7"/><circle cx="8" cy="13" r="1.2" fill="#fff"/><circle cx="16" cy="13" r="1.2" fill="#fff"/></svg>
-        </div>
+        <div className="logo"><IconGame size={19} /></div>
         <span className="name">{t('app.name')}</span>
-        <span className="ver">v{version}</span>
       </div>
-      <div className="divider" />
-      <div className="doc-title" data-testid="doc-title">
-        {name ? <><b>{name}</b> — {romInfo?.platform}</> : <><b>{t('titlebar.noGame')}</b> — {t('titlebar.chooseRom')}</>}
+      <div className="doc-title" data-testid="doc-title" hidden={!name || !showGame}>
+        {name ? <><b>{name}</b> · {romInfo?.platform}</> : t('titlebar.noGame')}
       </div>
       <div className="window-controls">
         <button className="wbtn" onClick={() => api.winMin()} title={t('titlebar.minimize')} aria-label={t('titlebar.minimize')}>

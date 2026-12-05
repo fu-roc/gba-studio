@@ -16,7 +16,7 @@ android/
   app/
     build.gradle.kts              compileSdk 34, minSdk 29, ndkVersion 26.1.10909125
     src/main/
-      AndroidManifest.xml         no INTERNET / storage / Bluetooth permissions
+      AndroidManifest.xml         LAN sync network permission, optional camera
       java/com/gbastudio/android/
         MainActivity.kt           Compose host, navigation, lifecycle hooks
         GbaStudioApp.kt           Application + AppContainer (manual DI)
@@ -37,17 +37,23 @@ android/
         jni/jni_bridge.cpp        the com.gbastudio.android.session.NativeBridge surface
       res/                        English default + values-zh-rCN
   third_party/
-    mgba/                         mGBA 0.10.5 (GPL-3.0), trimmed to the core
+    mgba/                         mGBA 0.11 development revision (MPL-2.0)
     oboe/                         Oboe 1.9.0 (Apache-2.0)
   docs/ACCEPTANCE.md              what "done" means for this port
 ```
 
 ## Building
 
+On Windows, double-click `install-phone.bat` after building the ARM64 APK.
+Connect one phone over USB and allow USB debugging. The script installs the
+current ARM64 build, keeps app data when updating, and verifies the installed
+package. The emulator is ignored. If the phone prompts for installation
+approval, confirm it on the phone.
+
 Requirements: JDK 17+, Android SDK with platform 34, build-tools 34.0.0,
 NDK 26.1.10909125 and CMake 3.22.1, all reachable through `ANDROID_HOME`
-(or a `local.properties` `sdk.dir`). Nothing else is downloaded at build time
-except Maven dependencies.
+(or a `local.properties` `sdk.dir`). Gradle Wrapper downloads the verified
+Gradle distribution on first use. Gradle also resolves Maven dependencies.
 
 ```bash
 # phone build -> app/build/outputs/apk/arm64/debug/app-arm64-debug.apk
@@ -77,8 +83,9 @@ Two palettes, one for each half of the app. The library uses a light "cloud"
 palette (or ink in dark mode) and the game screen always uses the dark "stage"
 palette, because a game picture should never sit on white.
 
-- **Library** — an adaptive shelf (156 dp minimum column, 720 dp cap) with a
-  Continue card, a generated cover per ROM. Covers are deterministic art: the
+- **Library** — an adaptive grid with a recent-game card and a fixed top bar for
+  importing and settings. Successful ROM imports show a brief confirmation.
+  Each ROM gets a generated cover. Covers are deterministic art: the
   ROM SHA-256 seeds a hue pair and one of four motifs, so a game keeps its look
   between launches without shipping any artwork.
 - **Game** — the picture keeps its 3:2 ratio, drawn on a rounded bezel with a
@@ -100,16 +107,23 @@ palette, because a game picture should never sit on white.
   in the library header) switches the UI at runtime without touching the phone's
   system language; the choice is stored and survives a restart. Dates follow it
   too, so a card reads "12月1日 19:30" rather than "Dec 1, 19:30".
-- **Pause menu** — capped at 460 dp in portrait and 560 dp when the viewport is
-  short (a phone on its side), where the four slot cards fold into a 2x2 grid so
-  Resume and Exit stay above the fold; speed is a segmented control, each slot is
-  a card showing either `Empty` or its save time, and saving over a filled slot
-  asks before it overwrites.
+- **Pause menu** — four save slots with timestamps, speed, and sound. Landscape
+  uses a 2×2 slot grid. Resume and Back to library stay visible below the
+  scrollable content. Loading and overwriting ask for confirmation. If writing
+  the battery save fails on exit, the session stays open while the player
+  decides to retry or leave with the last committed save.
 
 Theme source: `ui/theme/Color.kt`, `Type.kt`, `Theme.kt` (`GbaStudioTheme` for the
 library, `GbaStageTheme` for play).
 
 ## Testing
+
+To customize touch controls, open the in-game pause menu and select
+**Edit layout**. Drag the direction pad, the A/B group, or the individual
+shoulder and menu buttons. The size slider scales the display between 50% and
+100% while preserving the aspect ratio. Save applies the changes, and Reset
+restores defaults for the current orientation. Portrait and landscape layouts
+are stored separately.
 
 ```bash
 ./gradlew :app:testArm64DebugUnitTest        # JVM tests: input mask, savestate container, save store, paths
@@ -167,10 +181,9 @@ flushes the audio queue instead of letting it drift.
   Boy frames are centred in the same stride). The renderer uploads the newest
   frame into a GLES2 texture on the emulation thread and draws it aspect-fit with
   nearest-neighbour sampling, so integer scaling stays crisp.
-- **Audio** — mGBA's `postAudioBuffer` is drained into a bounded ring; an Oboe
-  output stream reads from it. At 2x/4x the core produces more samples per
-  second than the device consumes, so the ring is trimmed and the sample rate is
-  kept honest rather than letting pitch rise with speed.
+- **Audio** — mGBA's `postAudioBuffer` feeds an Oboe output stream through a
+  bounded ring. Fast-forward shortens the audio while preserving pitch up to
+  the configured limit. Switching speeds clears queued samples.
 - **Saves** — battery saves are written 10 seconds apart and on pause, background
   and close, always via temp file -> fsync -> atomic rename, with the previous
   primary rotated to `battery.bak`. Save states use the `GBAS` container
@@ -179,15 +192,15 @@ flushes the audio queue instead of letting it drift.
 
 ## Data on device
 
-Everything lives in the app's private storage; nothing is exported and no
-permission is requested to read it.
+The library lives in the app's private storage. GBA battery saves can be
+exchanged manually through the game card's **More** menu and the system picker.
 
 ```
 files/library/roms/<romSha256>.rom          imported ROM bytes
 files/library/incoming/<randomId>.part      in-progress imports
 files/saves/<romSha256>/battery.sav         battery save
 files/saves/<romSha256>/battery.bak         previous battery save
-files/saves/<romSha256>/slot-1..4.state     save states
+files/saves/<romSha256>/slot-1..8.state     save states
 ```
 
 ROMs are named by SHA-256, so importing the same file twice is a no-op rather
@@ -195,8 +208,25 @@ than a duplicate. Deleting a game is two-phase: the row is marked
 `pendingDelete` first, files are removed second, the row last — a crash in the
 middle is repaired on the next launch instead of leaving orphaned files.
 
+### Transfer a GBA battery save
+
+Use **Sync save** in the GBA game card menu to transfer an in-game save over the same Wi-Fi network. Start the transfer on the PC's **Saves** panel, then use **Scan to sync** on Android and scan the displayed QR code. The QR code selects the direction and starts the transfer. Manual pairing and file import or export are also available.
+
+1. Use the same ROM file on both devices. Make an in-game save and close the
+   game to complete writeback. On Android, open the game card's **More** menu,
+   choose **Export GBA save**, and choose a destination.
+2. On Windows, copy the raw `.sav` to the directory holding the ROM and give it
+   the same base name as that ROM. The desktop app picks it up on first load
+   when its own save is absent. To replace an existing desktop save, first
+   exit the desktop app and back up the matching file under
+   `%APPDATA%/GBA Studio/saves/` or the portable build's `data/saves/`,
+   then replace that file.
+3. From Windows to Android, copy the desktop game's actual `.sav` to the phone.
+   Use **Import GBA save** on the matching Android game card, select the file,
+   then confirm the target game. An existing readable save is preserved as a backup.
+
 ## ROMs and licensing
 
 No ROM is bundled, and none can be: the library only ever contains files the
-player imports. mGBA is GPL-3.0, so this app is distributed under the same terms;
-see `LICENSE` at the repository root and `third_party/mgba/LICENSE`.
+player imports. The repository license and the mGBA MPL-2.0 terms are available
+in `../LICENSE` and `third_party/mgba/LICENSE`.

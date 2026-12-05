@@ -1,5 +1,5 @@
 // GBA Studio Android - mGBA-backed emulation core facade.
-// Upstream: mGBA 0.10.5 (MPL-2.0). See third_party/mgba/ for provenance.
+// Upstream: mGBA 0.11 (MPL-2.0). See third_party/mgba/ for provenance.
 #pragma once
 
 #include <atomic>
@@ -14,10 +14,12 @@
 // mCoreCallbacks is stored by value (addCoreCallbacks keeps the pointer), so
 // the full definition has to be visible here.
 #include <mgba/core/interface.h>
+#include <mgba-util/audio-buffer.h>
+#include <mgba-util/audio-resampler.h>
+#include "audio/tempo_stream.h"
 
 struct mCore;
 struct mAVStream;
-struct blip_t;
 
 namespace gbastudio {
 
@@ -78,6 +80,7 @@ class EmulatorCore {
 
   void SetSpeed(int speed);
   void SetMuted(bool muted);
+  void SetFastForwardAudio(float volume, bool muteHighSpeed);
   void SetInput(uint32_t mask);
   int speed() const { return speed_.load(std::memory_order_relaxed); }
   bool muted() const { return muted_.load(std::memory_order_relaxed); }
@@ -108,7 +111,7 @@ class EmulatorCore {
 
   // Called by the mAVStream thunks from the emulation thread.
   void OnVideoFrame(const void* buffer, size_t stride);
-  void OnAudioBuffer(blip_t* left, blip_t* right);
+  void OnAudioBuffer(mAudioBuffer* source);
 
  private:
   void RunLoop();
@@ -121,13 +124,16 @@ class EmulatorCore {
   mAVStream* stream_ = nullptr;
   // Must outlive the core: addCoreCallbacks stores the pointer.
   mCoreCallbacks callbacks_;
-  blip_t* audioLeft_ = nullptr;
-  blip_t* audioRight_ = nullptr;
+  mAudioBuffer resampledAudio_{};
+  mAudioResampler resampler_{};
+  TempoStream tempo_;
+  float fastForwardVolume_ = 0.5f;
+  bool muteHighSpeed_ = true;
+  size_t fadeFrames_ = 0;
 
   int platform_ = PLATFORM_GBA;
   unsigned width_ = 240;
   unsigned height_ = 160;
-  size_t audioSamplesPerFrame_ = 800;
   std::string coreBuildId_;
 
   std::vector<uint16_t> frameBuffer_;

@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { useI18n } from '../../i18n';
 import { api } from '../../hooks/useApi';
 import type { CheatRule, CheatWidth } from '../../../shared/types';
@@ -6,11 +6,10 @@ import { parseAddress } from '../../../shared/address';
 
 interface Props {
   onToast: (msg: string) => void;
-  refreshKey: number;
   romLoaded: boolean;
 }
 
-export function CheatPanel({ onToast, refreshKey, romLoaded }: Props) {
+export function CheatPanel({ onToast, romLoaded }: Props) {
   const { t } = useI18n();
   const [list, setList] = useState<CheatRule[]>([]);
   const [label, setLabel] = useState('');
@@ -24,7 +23,9 @@ export function CheatPanel({ onToast, refreshKey, romLoaded }: Props) {
   const refresh = useCallback(() => {
     void api.listCheats().then(setList).catch(() => setList([]));
   }, []);
-  useEffect(() => { refresh(); }, [refresh, refreshKey]);
+  useEffect(() => { refresh(); }, [refresh]);
+
+  const writeFailed = () => onToast(t('cheat.writeFail'));
 
   const add = async () => {
     const addr = parseAddress(address);
@@ -32,15 +33,19 @@ export function CheatPanel({ onToast, refreshKey, romLoaded }: Props) {
     if (addr === null) { onToast(t('cheat.invalidAddr')); return; }
     const num = Number(value.trim());
     if (value.trim() === '' || !Number.isFinite(num)) { onToast(t('cheat.invalidValue')); return; }
-    await api.addCheat({ label: label.trim() || t('cheat.unnamed'), address: addr, width, value: num >>> 0, enabled: true });
-    setLabel(''); setAddress('');
-    onToast(t('cheat.added'));
-    refresh();
+    try {
+      await api.addCheat({ label: label.trim() || t('cheat.unnamed'), address: addr, width, value: num >>> 0, enabled: true });
+      setLabel(''); setAddress('');
+      onToast(t('cheat.added'));
+      refresh();
+    } catch { writeFailed(); }
   };
 
   const toggle = async (rule: CheatRule) => {
-    await api.updateCheat(rule.id, { enabled: !rule.enabled });
-    refresh();
+    try {
+      if (await api.updateCheat(rule.id, { enabled: !rule.enabled })) refresh();
+      else writeFailed();
+    } catch { writeFailed(); }
   };
 
   const startEdit = (rule: CheatRule) => {
@@ -58,21 +63,24 @@ export function CheatPanel({ onToast, refreshKey, romLoaded }: Props) {
     if (addr === null) { onToast(t('cheat.invalidAddr')); return; }
     const num = Number(draft.value.trim());
     if (draft.value.trim() === '' || !Number.isFinite(num)) { onToast(t('cheat.invalidValue')); return; }
-    await api.updateCheat(rule.id, {
-      label: draft.label.trim() || t('cheat.unnamed'),
-      address: addr,
-      width: draft.width,
-      value: num >>> 0,
-    });
-    setEditingId(null);
-    onToast(t('cheat.updated'));
-    refresh();
+    try {
+      const updated = await api.updateCheat(rule.id, {
+        label: draft.label.trim() || t('cheat.unnamed'),
+        address: addr,
+        width: draft.width,
+        value: num >>> 0,
+      });
+      if (!updated) { writeFailed(); return; }
+      setEditingId(null);
+      onToast(t('cheat.updated'));
+      refresh();
+    } catch { writeFailed(); }
   };
 
   return (
     <>
-      <div className="panel-head"><h2>{t('cheat.title')}</h2><p>{t('cheat.subtitle')}</p></div>
-      <div className="panel-body">
+      <div className="panel-head"><h1>{t('cheat.title')}</h1><p>{t('cheat.subtitle')}</p></div>
+      <div className="panel-body preferences-grid">
         <div className="group">
           <div className="group-title">{t('cheat.add')}</div>
           {!romLoaded && <div className="empty" data-testid="cheat-need-rom">{t('cheat.needRom')}</div>}
@@ -105,7 +113,10 @@ export function CheatPanel({ onToast, refreshKey, romLoaded }: Props) {
                     aria-label={c.enabled ? t('cheat.disable') : t('cheat.enable')} data-act="toggle" onClick={() => void toggle(c)} />
                   <div className={'cl' + (c.enabled ? '' : ' off')}>{c.label}</div>
                   <button className="btn sm" data-act="edit" onClick={() => (editingId === c.id ? setEditingId(null) : startEdit(c))}>{t('cheat.edit')}</button>
-                  <button className="btn sm danger" data-act="remove" onClick={() => void api.removeCheat(c.id).then(refresh)}>{t('cheat.remove')}</button>
+                  <button className="btn sm danger" data-act="remove" onClick={() => void api.removeCheat(c.id).then((ok) => {
+                    if (ok) refresh();
+                    else writeFailed();
+                  }).catch(writeFailed)}>{t('cheat.remove')}</button>
                 </div>
                 {editingId === c.id ? (
                   <div className="cheat-edit" data-act="edit-form">

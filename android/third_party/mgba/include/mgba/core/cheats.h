@@ -20,11 +20,14 @@ enum mCheatType {
 	CHEAT_ASSIGN_INDIRECT,
 	CHEAT_AND,
 	CHEAT_ADD,
+	CHEAT_SUB,
 	CHEAT_OR,
 	CHEAT_IF_EQ,
 	CHEAT_IF_NE,
 	CHEAT_IF_LT,
 	CHEAT_IF_GT,
+	CHEAT_IF_LE,
+	CHEAT_IF_GE,
 	CHEAT_IF_ULT,
 	CHEAT_IF_UGT,
 	CHEAT_IF_AND,
@@ -118,7 +121,7 @@ bool mCheatSaveFile(struct mCheatDevice*, struct VFile*);
 bool mCheatParseLibretroFile(struct mCheatDevice*, struct VFile*);
 bool mCheatParseEZFChtFile(struct mCheatDevice*, struct VFile*);
 
-#if !defined(MINIMAL_CORE) || MINIMAL_CORE < 2
+#if defined(ENABLE_VFS) && defined(ENABLE_DIRECTORIES)
 void mCheatAutosave(struct mCheatDevice*);
 #endif
 

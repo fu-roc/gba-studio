@@ -17,8 +17,6 @@
 #define SIGTRAP 5 /* Win32 Signals do not include SIGTRAP */
 #endif
 
-#define SOCKET_TIMEOUT 50
-
 enum GDBError {
 	GDB_NO_ERROR = 0x00,
 	GDB_BAD_ARGUMENTS = 0x06,
@@ -50,20 +48,30 @@ static const char* TARGET_XML = "<target version=\"1.0\">"
                                 "<reg name=\"sp\" bitsize=\"32\" type=\"data_ptr\"/>"
                                 "<reg name=\"lr\" bitsize=\"32\"/>"
                                 "<reg name=\"pc\" bitsize=\"32\" type=\"code_ptr\"/>"
-                                "<reg name=\"cpsr\" bitsize=\"32\" regnum=\"25\"/>"
+                                "<flags id=\"cpsr_flags\" size=\"4\">"
+                                "<field name=\"N\" start=\"31\" end=\"31\"/>"
+                                "<field name=\"Z\" start=\"30\" end=\"30\"/>"
+                                "<field name=\"C\" start=\"29\" end=\"29\"/>"
+                                "<field name=\"V\" start=\"28\" end=\"28\"/>"
+                                "<field name=\"I\" start=\"7\" end=\"7\"/>"
+                                "<field name=\"F\" start=\"6\" end=\"6\"/>"
+                                "<field name=\"T\" start=\"5\" end=\"5\"/>"
+                                "<field name=\"M\" start=\"0\" end=\"4\"/>"
+                                "</flags>"
+                                "<reg name=\"cpsr\" bitsize=\"32\" regnum=\"25\" type=\"cpsr_flags\"/>"
                                 "</feature>"
                                 "</target>";
 
 static void _sendMessage(struct GDBStub* stub);
 
-static void _gdbStubDeinit(struct mDebugger* debugger) {
+static void _gdbStubDeinit(struct mDebuggerModule* debugger) {
 	struct GDBStub* stub = (struct GDBStub*) debugger;
 	if (!SOCKET_FAILED(stub->socket)) {
 		GDBStubShutdown(stub);
 	}
 }
 
-static void _gdbStubEntered(struct mDebugger* debugger, enum mDebuggerEntryReason reason, struct mDebuggerEntryInfo* info) {
+static void _gdbStubEntered(struct mDebuggerModule* debugger, enum mDebuggerEntryReason reason, struct mDebuggerEntryInfo* info) {
 	struct GDBStub* stub = (struct GDBStub*) debugger;
 	switch (reason) {
 	case DEBUGGER_ENTER_MANUAL:
@@ -118,27 +126,24 @@ static void _gdbStubEntered(struct mDebugger* debugger, enum mDebuggerEntryReaso
 	_sendMessage(stub);
 }
 
-static void _gdbStubPoll(struct mDebugger* debugger) {
+static void _gdbStubPoll(struct mDebuggerModule* debugger) {
 	struct GDBStub* stub = (struct GDBStub*) debugger;
 	--stub->untilPoll;
 	if (stub->untilPoll > 0) {
 		return;
 	}
 	stub->untilPoll = GDB_STUB_INTERVAL;
-	stub->shouldBlock = false;
-	GDBStubUpdate(stub);
+	GDBStubUpdate(stub, 0);
 }
 
-static void _gdbStubWait(struct mDebugger* debugger) {
+static void _gdbStubWait(struct mDebuggerModule* debugger, int32_t timeoutMs) {
 	struct GDBStub* stub = (struct GDBStub*) debugger;
-	stub->shouldBlock = true;
-	GDBStubUpdate(stub);
+	GDBStubUpdate(stub, timeoutMs);
 }
 
-static void _gdbStubUpdate(struct mDebugger* debugger) {
+static void _gdbStubUpdate(struct mDebuggerModule* debugger) {
 	struct GDBStub* stub = (struct GDBStub*) debugger;
-	stub->shouldBlock = false;
-	GDBStubUpdate(stub);
+	GDBStubUpdate(stub, 0);
 }
 
 static void _ack(struct GDBStub* stub) {
@@ -242,14 +247,33 @@ static void _writeHostInfo(struct GDBStub* stub) {
 }
 
 static void _continue(struct GDBStub* stub, const char* message) {
-	stub->d.state = DEBUGGER_CALLBACK;
 	stub->untilPoll = GDB_STUB_INTERVAL;
+	stub->d.isPaused = false;
+	mDebuggerModuleSetNeedsCallback(&stub->d);
 	// TODO: parse message
 	UNUSED(message);
 }
 
 static void _step(struct GDBStub* stub, const char* message) {
-	stub->d.core->step(stub->d.core);
+	const struct ARMCore* cpu = stub->d.p->core->cpu;
+	const int32_t pc = cpu->gprs[ARM_PC];
+
+	stub->d.p->core->step(stub->d.p->core);
+
+	if (pc >= GBA_SIZE_BIOS && cpu->gprs[ARM_PC] < GBA_SIZE_BIOS) {
+		// GDB cannot cope with jumps into BIOS
+		// skip over them by placing a temporary breakpoint at PC (instruction after the jump)
+		// and then continue without sending a GDB SIGTRAP
+		const struct mBreakpoint breakpoint = {
+			.address = pc,
+			.type = BREAKPOINT_HARDWARE,
+			.isTemporary = true
+		};
+		stub->d.p->platform->setBreakpoint(stub->d.p->platform, &stub->d, &breakpoint);
+		_continue(stub, message);
+		return;
+	}
+
 	snprintf(stub->outgoing, GDB_STUB_MAX_LINE - 4, "S%02x", SIGTRAP);
 	_sendMessage(stub);
 	// TODO: parse message
@@ -271,7 +295,7 @@ static void _writeMemoryBinary(struct GDBStub* stub, const char* message) {
 		return;
 	}
 
-	struct ARMCore* cpu = stub->d.core->cpu;
+	struct ARMCore* cpu = stub->d.p->core->cpu;
 	for (i = 0; i < size; i++) {
 		uint8_t byte = *readAddress;
 		++readAddress;
@@ -305,7 +329,7 @@ static void _writeMemory(struct GDBStub* stub, const char* message) {
 		return;
 	}
 
-	struct ARMCore* cpu = stub->d.core->cpu;
+	struct ARMCore* cpu = stub->d.p->core->cpu;
 	for (i = 0; i < size; ++i, readAddress += 2) {
 		uint8_t byte = _hex2int(readAddress, 2);
 		GBAPatch8(cpu, address + i, byte, 0);
@@ -325,7 +349,7 @@ static void _readMemory(struct GDBStub* stub, const char* message) {
 		_error(stub, GDB_BAD_ARGUMENTS);
 		return;
 	}
-	struct ARMCore* cpu = stub->d.core->cpu;
+	struct ARMCore* cpu = stub->d.p->core->cpu;
 	int writeAddress = 0;
 	for (i = 0; i < size; ++i, writeAddress += 2) {
 		uint8_t byte = cpu->memory.load8(cpu, address + i, 0);
@@ -336,7 +360,7 @@ static void _readMemory(struct GDBStub* stub, const char* message) {
 }
 
 static void _writeGPRs(struct GDBStub* stub, const char* message) {
-	struct ARMCore* cpu = stub->d.core->cpu;
+	struct ARMCore* cpu = stub->d.p->core->cpu;
 	const char* readAddress = message;
 
 	int r;
@@ -359,7 +383,7 @@ static int32_t _readPC(struct ARMCore* cpu) {
 }
 
 static void _readGPRs(struct GDBStub* stub, const char* message) {
-	struct ARMCore* cpu = stub->d.core->cpu;
+	struct ARMCore* cpu = stub->d.p->core->cpu;
 	UNUSED(message);
 	int r;
 	int i = 0;
@@ -383,7 +407,7 @@ static void _readGPRs(struct GDBStub* stub, const char* message) {
 }
 
 static void _writeRegister(struct GDBStub* stub, const char* message) {
-	struct ARMCore* cpu = stub->d.core->cpu;
+	struct ARMCore* cpu = stub->d.p->core->cpu;
 	const char* readAddress = message;
 
 	unsigned i = 0;
@@ -416,7 +440,7 @@ static void _writeRegister(struct GDBStub* stub, const char* message) {
 }
 
 static void _readRegister(struct GDBStub* stub, const char* message) {
-	struct ARMCore* cpu = stub->d.core->cpu;
+	struct ARMCore* cpu = stub->d.p->core->cpu;
 	const char* readAddress = message;
 	unsigned i = 0;
 	uint32_t reg = _readHex(readAddress, &i);
@@ -471,9 +495,14 @@ static void _processQXferCommand(struct GDBStub* stub, const char* params, const
 	unsigned length = 0;
 
 	unsigned index = 0;
-	for (index = 0; params[index] != ','; ++index) {
+	for (index = 0; params[index] != ',' && params[index]; ++index) {
 		offset <<= 4;
 		offset |= _hex2int(&params[index], 1);
+	}
+
+	if (!params[index]) {
+		_error(stub, GDB_BAD_ARGUMENTS);
+		return;
 	}
 
 	++index;
@@ -489,8 +518,12 @@ static void _processQXferCommand(struct GDBStub* stub, const char* params, const
 		length = GDB_STUB_MAX_LINE - 4;
 	}
 
-	if (strlen(data) < length + offset) {
-		length = strlen(data) - offset + 1;
+	size_t dataLength = strlen(data);
+	if (dataLength < offset) {
+		_error(stub, GDB_BAD_ARGUMENTS);
+		return;
+	} if (dataLength < length + offset) {
+		length = dataLength - offset + 1;
 		stub->outgoing[0] = 'l';
 	} else {
 		stub->outgoing[0] = 'm';
@@ -503,7 +536,7 @@ static void _generateMemoryMapXml(struct GDBStub* stub, char* memoryMap) {
 	strncpy(memoryMap, "<memory-map version=\"1.0\">", 27);
 	index += strlen(memoryMap);
 	const struct mCoreMemoryBlock* blocks;
-	size_t nBlocks = stub->d.core->listMemoryBlocks(stub->d.core, &blocks);
+	size_t nBlocks = stub->d.p->core->listMemoryBlocks(stub->d.p->core, &blocks);
 	size_t i;
 	for (i = 0; i < nBlocks; ++i) {
 		if (!(blocks[i].flags & mCORE_MEMORY_MAPPED)) {
@@ -538,7 +571,7 @@ static void _processQReadCommand(struct GDBStub* stub, const char* message) {
 	} else if (!strncmp("Xfer:memory-map:read::", message, 22)) {
 		if (strlen(stub->memoryMapXml) == 0) {
 			_generateMemoryMapXml(stub, stub->memoryMapXml);
-		} 
+		}
 		_processQXferCommand(stub, message + 22, stub->memoryMapXml);
 	} else if (!strncmp("Supported:", message, 10)) {
 		_processQSupportedCommand(stub, message + 10);
@@ -565,7 +598,11 @@ static void _processVReadCommand(struct GDBStub* stub, const char* message) {
 	stub->outgoing[0] = '\0';
 	if (!strncmp("Attach", message, 6)) {
 		strncpy(stub->outgoing, "1", GDB_STUB_MAX_LINE - 4);
-		mDebuggerEnter(&stub->d, DEBUGGER_ENTER_MANUAL, 0);
+		stub->d.isPaused = true;
+		struct mDebuggerEntryInfo info = {
+			.target = &stub->d
+		};
+		mDebuggerEnter(stub->d.p, DEBUGGER_ENTER_MANUAL, &info);
 	}
 	_sendMessage(stub);
 }
@@ -581,25 +618,26 @@ static void _setBreakpoint(struct GDBStub* stub, const char* message) {
 		.type = BREAKPOINT_HARDWARE
 	};
 	struct mWatchpoint watchpoint = {
-		.address = address
+		.minAddress = address,
+		.maxAddress = address + 1
 	};
 
 	switch (message[0]) {
 	case '0':
 	case '1':
-		stub->d.platform->setBreakpoint(stub->d.platform, &breakpoint);
+		stub->d.p->platform->setBreakpoint(stub->d.p->platform, &stub->d, &breakpoint);
 		break;
 	case '2':
 		watchpoint.type = stub->watchpointsBehavior == GDB_WATCHPOINT_OVERRIDE_LOGIC_ANY_WRITE ? WATCHPOINT_WRITE : WATCHPOINT_WRITE_CHANGE;
-		stub->d.platform->setWatchpoint(stub->d.platform, &watchpoint);
+		stub->d.p->platform->setWatchpoint(stub->d.p->platform, &stub->d, &watchpoint);
 		break;
 	case '3':
 		watchpoint.type = WATCHPOINT_READ;
-		stub->d.platform->setWatchpoint(stub->d.platform, &watchpoint);
+		stub->d.p->platform->setWatchpoint(stub->d.p->platform, &stub->d, &watchpoint);
 		break;
 	case '4':
 		watchpoint.type = WATCHPOINT_RW;
-		stub->d.platform->setWatchpoint(stub->d.platform, &watchpoint);
+		stub->d.p->platform->setWatchpoint(stub->d.p->platform, &stub->d, &watchpoint);
 		break;
 	default:
 		stub->outgoing[0] = '\0';
@@ -622,12 +660,12 @@ static void _clearBreakpoint(struct GDBStub* stub, const char* message) {
 	case '0':
 	case '1':
 		mBreakpointListInit(&breakpoints, 0);
-		stub->d.platform->listBreakpoints(stub->d.platform, &breakpoints);
+		stub->d.p->platform->listBreakpoints(stub->d.p->platform, &stub->d, &breakpoints);
 		for (index = 0; index < mBreakpointListSize(&breakpoints); ++index) {
 			if (mBreakpointListGetPointer(&breakpoints, index)->address != address) {
 				continue;
 			}
-			stub->d.platform->clearBreakpoint(stub->d.platform, mBreakpointListGetPointer(&breakpoints, index)->id);
+			stub->d.p->platform->clearBreakpoint(stub->d.p->platform, mBreakpointListGetPointer(&breakpoints, index)->id);
 		}
 		mBreakpointListDeinit(&breakpoints);
 		break;
@@ -635,12 +673,12 @@ static void _clearBreakpoint(struct GDBStub* stub, const char* message) {
 	case '3':
 	case '4':
 		mWatchpointListInit(&watchpoints, 0);
-		stub->d.platform->listWatchpoints(stub->d.platform, &watchpoints);
+		stub->d.p->platform->listWatchpoints(stub->d.p->platform, &stub->d, &watchpoints);
 		for (index = 0; index < mWatchpointListSize(&watchpoints); ++index) {
-			if (mWatchpointListGetPointer(&watchpoints, index)->address != address) {
-				continue;
+			struct mWatchpoint* watchpoint = mWatchpointListGetPointer(&watchpoints, index);
+			if (address >= watchpoint->minAddress && address < watchpoint->maxAddress) {
+				stub->d.p->platform->clearBreakpoint(stub->d.p->platform, watchpoint->id);
 			}
-			stub->d.platform->clearBreakpoint(stub->d.platform, mWatchpointListGetPointer(&watchpoints, index)->id);
 		}
 		mWatchpointListDeinit(&watchpoints);
 		break;
@@ -654,6 +692,9 @@ static void _clearBreakpoint(struct GDBStub* stub, const char* message) {
 size_t _parseGDBMessage(struct GDBStub* stub, const char* message) {
 	uint8_t checksum = 0;
 	int parsed = 1;
+	struct mDebuggerEntryInfo info = {
+		.target = &stub->d
+	};
 	switch (*message) {
 	case '+':
 		stub->lineAck = GDB_ACK_RECEIVED;
@@ -665,7 +706,8 @@ size_t _parseGDBMessage(struct GDBStub* stub, const char* message) {
 		++message;
 		break;
 	case '\x03':
-		mDebuggerEnter(&stub->d, DEBUGGER_ENTER_MANUAL, 0);
+		stub->d.isPaused = true;
+		mDebuggerEnter(stub->d.p, DEBUGGER_ENTER_MANUAL, &info);
 		return parsed;
 	default:
 		_nak(stub);
@@ -674,7 +716,7 @@ size_t _parseGDBMessage(struct GDBStub* stub, const char* message) {
 
 	int i;
 	char messageType = message[0];
-	for (i = 0; message[i] != '#'; ++i, ++parsed) {
+	for (i = 0; message[i] != '#' && message[i]; ++i, ++parsed) {
 		checksum += message[i];
 	}
 	if (!message[i]) {
@@ -777,7 +819,6 @@ void GDBStubCreate(struct GDBStub* stub) {
 	stub->d.type = DEBUGGER_GDB;
 	stub->untilPoll = GDB_STUB_INTERVAL;
 	stub->lineAck = GDB_ACK_PENDING;
-	stub->shouldBlock = false;
 }
 
 bool GDBStubListen(struct GDBStub* stub, int port, const struct Address* bindAddress, enum GDBWatchpointsBehvaior watchpointsBehavior) {
@@ -810,13 +851,15 @@ cleanup:
 }
 
 void GDBStubHangup(struct GDBStub* stub) {
+	strncpy(stub->outgoing, "W00", GDB_STUB_MAX_LINE - 4);
+	_sendMessage(stub);
 	if (!SOCKET_FAILED(stub->connection)) {
 		SocketClose(stub->connection);
 		stub->connection = INVALID_SOCKET;
 	}
-	if (stub->d.state == DEBUGGER_PAUSED) {
-		stub->d.state = DEBUGGER_RUNNING;
-	}
+	stub->d.needsCallback = false;
+	stub->d.isPaused = false;
+	mDebuggerUpdatePaused(stub->d.p);
 }
 
 void GDBStubShutdown(struct GDBStub* stub) {
@@ -827,55 +870,57 @@ void GDBStubShutdown(struct GDBStub* stub) {
 	}
 }
 
-void GDBStubUpdate(struct GDBStub* stub) {
+bool GDBStubUpdate(struct GDBStub* stub, int32_t timeoutMs) {
 	if (stub->socket == INVALID_SOCKET) {
-		if (stub->d.state == DEBUGGER_PAUSED) {
-			stub->d.state = DEBUGGER_RUNNING;
-		}
-		return;
+		stub->d.needsCallback = false;
+		stub->d.isPaused = false;
+		mDebuggerUpdatePaused(stub->d.p);
+		return false;
 	}
 	if (stub->connection == INVALID_SOCKET) {
-		if (stub->shouldBlock) {
+		if (timeoutMs) {
 			Socket reads = stub->socket;
-			SocketPoll(1, &reads, 0, 0, SOCKET_TIMEOUT);
+			SocketPoll(1, &reads, 0, 0, timeoutMs);
 		}
 		stub->connection = SocketAccept(stub->socket, 0);
 		if (!SOCKET_FAILED(stub->connection)) {
 			if (!SocketSetBlocking(stub->connection, false)) {
 				goto connectionLost;
 			}
-			mDebuggerEnter(&stub->d, DEBUGGER_ENTER_ATTACHED, 0);
+			mDebuggerEnter(stub->d.p, DEBUGGER_ENTER_ATTACHED, 0);
 		} else if (SocketWouldBlock()) {
-			return;
+			return false;
 		} else {
 			goto connectionLost;
 		}
 		SocketSetTCPPush(stub->connection, 1);
 	}
-	while (true) {
-		if (stub->shouldBlock) {
-			Socket reads = stub->connection;
-			SocketPoll(1, &reads, 0, 0, SOCKET_TIMEOUT);
-		}
-		ssize_t messageLen = SocketRecv(stub->connection, stub->line, GDB_STUB_MAX_LINE - 1);
-		if (messageLen == 0) {
-			goto connectionLost;
-		}
-		if (messageLen == -1) {
-			if (SocketWouldBlock()) {
-				return;
-			}
-			goto connectionLost;
-		}
-		stub->line[messageLen] = '\0';
-		mLOG(DEBUGGER, DEBUG, "< %s", stub->line);
-		ssize_t position = 0;
-		while (position < messageLen) {
-			position += _parseGDBMessage(stub, &stub->line[position]);
-		}
+
+	if (timeoutMs) {
+		Socket reads = stub->connection;
+		SocketPoll(1, &reads, 0, 0, timeoutMs);
 	}
+	ssize_t messageLen = SocketRecv(stub->connection, stub->line, GDB_STUB_MAX_LINE - 1);
+	if (messageLen == 0) {
+		goto connectionLost;
+	}
+	if (messageLen == -1) {
+		if (SocketWouldBlock()) {
+			return false;
+		}
+		goto connectionLost;
+	}
+
+	stub->line[messageLen] = '\0';
+	mLOG(DEBUGGER, DEBUG, "< %s", stub->line);
+	ssize_t position = 0;
+	while (position < messageLen) {
+		position += _parseGDBMessage(stub, &stub->line[position]);
+	}
+	return true;
 
 connectionLost:
 	mLOG(DEBUGGER, WARN, "Connection lost");
 	GDBStubHangup(stub);
+	return false;
 }

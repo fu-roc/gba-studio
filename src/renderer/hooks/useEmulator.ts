@@ -1,110 +1,10 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
-import type { RomInfo, FramePacket, AudioPacket, MemoryPacket, AppSettings, OpenResponse } from '../../shared/types';
+import { DEFAULT_SETTINGS, type RomInfo, type FramePacket, type MemoryPacket, type AppSettings, type OpenResponse } from '../../shared/types';
 import { api } from './useApi';
+import { AudioPlayer } from './AudioPlayer';
 import { fitScale } from '../../shared/display';
 
-/** 同时排队的音频缓冲上限：超过就丢弃新块，避免长时间落后后堆积播放 */
-const MAX_QUEUED = 24;
-/** 播放头落后超过这么多秒就重新对齐 */
-const MAX_DRIFT_S = 0.4;
-/** 预排时间：先垫一小段，播放才不会被渲染抖动打断 */
-const LEAD_S = 0.05;
-
-/**
- * 音频播放器（Int16 立体声 PCM → AudioContext，含重采样）。
- * 所有缓冲都从固定大小的池里复用：原来每个音频块都 createBuffer + 新建 Int16Array，
- * 一秒几十次分配，是渲染进程 GC 抖动的主要来源。
- */
-class AudioPlayer {
-  private ctx: AudioContext | null = null;
-  private gain: GainNode | null = null;
-  private nextTime = 0;
-  private volume = 0.7;
-  private queued = 0;
-  /** 复用的音频缓冲池，按「采样率:帧数」分桶 */
-  private pool = new Map<string, AudioBuffer>();
-
-  ensure(): void {
-    if (this.ctx) return;
-    const AC = window.AudioContext ?? (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
-    if (!AC) return;
-    this.ctx = new AC({ latencyHint: 'interactive' });
-    this.gain = this.ctx.createGain();
-    this.gain.gain.value = this.volume;
-    this.gain.connect(this.ctx.destination);
-    this.nextTime = this.ctx.currentTime + LEAD_S;
-  }
-
-  async unlock(): Promise<void> {
-    this.ensure();
-    if (this.ctx?.state === 'suspended') await this.ctx.resume();
-  }
-
-  setVolume(v: number): void {
-    this.volume = v;
-    if (!this.gain || !this.ctx) return;
-    // 音量滑块连续变化时直接赋值会产生咔哒声，用短斜坡过渡
-    const now = this.ctx.currentTime;
-    this.gain.gain.cancelScheduledValues(now);
-    this.gain.gain.setTargetAtTime(v, now, 0.02);
-  }
-
-  reset(): void {
-    this.nextTime = 0;
-    this.queued = 0;
-  }
-
-  /** 从池里取一个缓冲；键是「采样率 + 帧数」，池为空时才新建 */
-  private take(key: string, frames: number, rate: number): AudioBuffer | null {
-    const ctx = this.ctx;
-    if (!ctx) return null;
-    const hit = this.pool.get(key);
-    if (hit) { this.pool.delete(key); return hit; }
-    return ctx.createBuffer(2, frames, rate);
-  }
-
-  play(packet: AudioPacket): void {
-    const ctx = this.ctx;
-    if (!ctx || ctx.state !== 'running' || this.queued >= MAX_QUEUED) return;
-    const raw = packet.buffer;
-    const bytes = raw instanceof Uint8Array ? raw : new Uint8Array(raw as ArrayBuffer);
-    if (bytes.byteLength < 2) return;
-    const samples = new Int16Array(bytes.buffer, bytes.byteOffset, Math.floor(bytes.byteLength / 2));
-    const srcRate = packet.sampleRate || 131072;
-    const frames = Math.floor(samples.length / 2);
-    if (!frames) return;
-
-    // 直接用源采样率建 AudioBuffer，重采样交给 AudioContext 的播放器：
-    // 原来手写逐样本插值，每秒几十次浮点循环，是渲染进程 GC 抖动的主要来源。
-    const key = `${srcRate}:${frames}`;
-    const buf = this.take(key, frames, srcRate);
-    if (!buf) return;
-    const left = buf.getChannelData(0);
-    const right = buf.getChannelData(1);
-    for (let i = 0; i < frames; i++) {
-      left[i] = samples[i * 2] / 32768;
-      right[i] = samples[i * 2 + 1] / 32768;
-    }
-
-    const now = ctx.currentTime;
-    let when = this.nextTime;
-    if (when < now || when > now + MAX_DRIFT_S) when = now + 0.03;
-    const source = ctx.createBufferSource();
-    source.buffer = buf;
-    source.connect(this.gain as GainNode);
-    source.onended = () => {
-      // 播完还回池子；池子太大时不再回收，交给 GC
-      source.disconnect();
-      this.queued = Math.max(0, this.queued - 1);
-      if (this.pool.size < 8) this.pool.set(key, buf);
-    };
-    this.queued++;
-    source.start(when);
-    this.nextTime = when + buf.duration;
-  }
-}
-
-export const audioPlayer = new AudioPlayer();
+const audioPlayer = new AudioPlayer();
 const BASE_WIDTH = 240;
 const BASE_HEIGHT = 160;
 /** 帧数 / fps 刷新到界面的间隔：整棵组件树会跟着重渲染，没必要每帧一次 */
@@ -149,6 +49,12 @@ export function useEmulator(settings: AppSettings | null, immersive = false) {
   }, []);
 
   useEffect(() => { audioPlayer.setVolume(settings?.volume ?? 0.7); }, [settings?.volume]);
+  useEffect(() => {
+    audioPlayer.setFastForwardAudio(
+      settings?.fastForwardVolume ?? DEFAULT_SETTINGS.fastForwardVolume,
+      settings?.muteHighSpeed ?? DEFAULT_SETTINGS.muteHighSpeed,
+    );
+  }, [settings?.fastForwardVolume, settings?.muteHighSpeed]);
 
   // 设置是挂载后才读回来的，速度和音频的初值等设置到了再对齐
   useEffect(() => { setSpeedState(settings?.speed ?? 1); }, [settings?.speed]);
@@ -219,7 +125,11 @@ export function useEmulator(settings: AppSettings | null, immersive = false) {
   }), [applyDisplay, writeStats]);
 
   // 音频
-  useEffect(() => api.onAudio((p: AudioPacket) => audioPlayer.play(p)), []);
+  useEffect(() => {
+    const offAudio = api.onAudio((packet) => audioPlayer.play(packet));
+    const offReset = api.onAudioReset(() => audioPlayer.reset());
+    return () => { offAudio(); offReset(); audioPlayer.reset(); };
+  }, []);
 
   // 事件订阅
   useEffect(() => {
@@ -241,9 +151,8 @@ export function useEmulator(settings: AppSettings | null, immersive = false) {
         writeStats(0);
         setMemory(null);
         setPlaybackError(null);
-        audioPlayer.reset();
       }),
-      api.onSpeed((p) => setSpeedState(p.speed)),
+      api.onSpeed((p) => { audioPlayer.setSpeed(p.speed); setSpeedState(p.speed); }),
       api.onAudioState((p) => setAudioOn(p.enabled)),
       api.onPlaybackError((msg) => { setPlaybackError(msg); runningRef.current = false; setRunning(false); }),
       api.onMemory((p) => setMemory(p)),
@@ -285,7 +194,7 @@ export function useEmulator(settings: AppSettings | null, immersive = false) {
 
   const doReset = async (): Promise<boolean> => {
     const ok = await api.reset();
-    if (ok) { audioPlayer.reset(); writeStats(0); }
+    if (ok) writeStats(0);
     return ok;
   };
 

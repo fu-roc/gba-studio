@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import { useState } from 'react';
 import { useI18n, type StringKey } from '../../i18n';
 import { api } from '../../hooks/useApi';
 import type { MemoryPacket } from '../../../shared/types';
@@ -25,8 +25,8 @@ export function DebugPanel({ memory, onToast }: { memory: MemoryPacket | null; o
 
   return (
     <>
-      <div className="panel-head"><h2>{t('debug.title')}</h2><p>{t('debug.subtitle')}</p></div>
-      <div className="panel-body">
+      <div className="panel-head"><h1>{t('debug.title')}</h1><p>{t('debug.subtitle')}</p></div>
+      <div className="panel-body preferences-grid">
         <div className="group">
           <div className="group-title">{t('debug.monitor')}</div>
           <div id="memory" data-testid="memory">

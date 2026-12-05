@@ -14,6 +14,7 @@
 #include <mgba/core/timing.h>
 #include <mgba/core/version.h>
 #include <mgba/internal/debugger/parser.h>
+#include <mgba/internal/debugger/stack-trace.h>
 #ifdef USE_ELF
 #include <mgba-util/elf-read.h>
 #endif
@@ -54,12 +55,18 @@ static void _reset(struct CLIDebugger*, struct CLIDebugVector*);
 static void _readHalfword(struct CLIDebugger*, struct CLIDebugVector*);
 static void _readWord(struct CLIDebugger*, struct CLIDebugVector*);
 static void _setBreakpoint(struct CLIDebugger*, struct CLIDebugVector*);
+static void _enableBreakpoint(struct CLIDebugger*, struct CLIDebugVector*);
+static void _disableBreakpoint(struct CLIDebugger*, struct CLIDebugVector*);
 static void _clearBreakpoint(struct CLIDebugger*, struct CLIDebugVector*);
 static void _listBreakpoints(struct CLIDebugger*, struct CLIDebugVector*);
 static void _setReadWriteWatchpoint(struct CLIDebugger*, struct CLIDebugVector*);
 static void _setReadWatchpoint(struct CLIDebugger*, struct CLIDebugVector*);
 static void _setWriteWatchpoint(struct CLIDebugger*, struct CLIDebugVector*);
 static void _setWriteChangedWatchpoint(struct CLIDebugger*, struct CLIDebugVector*);
+static void _setReadWriteRangeWatchpoint(struct CLIDebugger*, struct CLIDebugVector*);
+static void _setReadRangeWatchpoint(struct CLIDebugger*, struct CLIDebugVector*);
+static void _setWriteRangeWatchpoint(struct CLIDebugger*, struct CLIDebugVector*);
+static void _setWriteChangedRangeWatchpoint(struct CLIDebugger*, struct CLIDebugVector*);
 static void _listWatchpoints(struct CLIDebugger*, struct CLIDebugVector*);
 static void _trace(struct CLIDebugger*, struct CLIDebugVector*);
 static void _writeByte(struct CLIDebugger*, struct CLIDebugVector*);
@@ -70,13 +77,15 @@ static void _dumpByte(struct CLIDebugger*, struct CLIDebugVector*);
 static void _dumpHalfword(struct CLIDebugger*, struct CLIDebugVector*);
 static void _dumpWord(struct CLIDebugger*, struct CLIDebugVector*);
 static void _events(struct CLIDebugger*, struct CLIDebugVector*);
-#ifdef ENABLE_SCRIPTING
-static void _source(struct CLIDebugger*, struct CLIDebugVector*);
-#endif
 static void _backtrace(struct CLIDebugger*, struct CLIDebugVector*);
 static void _finish(struct CLIDebugger*, struct CLIDebugVector*);
 static void _setStackTraceMode(struct CLIDebugger*, struct CLIDebugVector*);
+#ifdef ENABLE_VFS
 static void _loadSymbols(struct CLIDebugger*, struct CLIDebugVector*);
+#ifdef ENABLE_SCRIPTING
+static void _source(struct CLIDebugger*, struct CLIDebugVector*);
+#endif
+#endif
 static void _setSymbol(struct CLIDebugger*, struct CLIDebugVector*);
 static void _findSymbol(struct CLIDebugger*, struct CLIDebugVector*);
 
@@ -84,6 +93,8 @@ static struct CLIDebuggerCommandSummary _debuggerCommands[] = {
 	{ "backtrace", _backtrace, "i", "Print backtrace of all or specified frames" },
 	{ "break", _setBreakpoint, "Is", "Set a breakpoint" },
 	{ "continue", _continue, "", "Continue execution" },
+	{ "enable", _enableBreakpoint, "I+", "Enable a breakpoint or watchpoint" },
+	{ "disable", _disableBreakpoint, "I+", "Disable a breakpoint or watchpoint" },
 	{ "delete", _clearBreakpoint, "I", "Delete a breakpoint or watchpoint" },
 	{ "disassemble", _disassemble, "Ii", "Disassemble instructions" },
 	{ "events", _events, "", "Print list of scheduled events" },
@@ -91,6 +102,9 @@ static struct CLIDebuggerCommandSummary _debuggerCommands[] = {
 	{ "help", _printHelp, "S", "Print help" },
 	{ "listb", _listBreakpoints, "", "List breakpoints" },
 	{ "listw", _listWatchpoints, "", "List watchpoints" },
+#ifdef ENABLE_VFS
+	{ "load-symbols", _loadSymbols, "S", "Load symbols from an external file" },
+#endif
 	{ "next", _next, "", "Execute next instruction" },
 	{ "print", _print, "S+", "Print a value" },
 	{ "print/t", _printBin, "S+", "Print a value as binary" },
@@ -101,10 +115,12 @@ static struct CLIDebuggerCommandSummary _debuggerCommands[] = {
 	{ "r/2", _readHalfword, "I", "Read a halfword from a specified offset" },
 	{ "r/4", _readWord, "I", "Read a word from a specified offset" },
 	{ "set", _setSymbol, "SI", "Assign a symbol to an address" },
+#if defined(ENABLE_SCRIPTING) && defined(ENABLE_VFS)
+	{ "source", _source, "S", "Load a script" },
+#endif
 	{ "stack", _setStackTraceMode, "S", "Change the stack tracing mode" },
 	{ "status", _printStatus, "", "Print the current status" },
 	{ "symbol", _findSymbol, "I", "Find the symbol name for an address" },
-	{ "load-symbols", _loadSymbols, "S", "Load symbols from an external file" },
 	{ "trace", _trace, "Is", "Trace a number of instructions" },
 	{ "w/1", _writeByte, "II", "Write a byte at a specified offset" },
 	{ "w/2", _writeHalfword, "II", "Write a halfword at a specified offset" },
@@ -114,12 +130,13 @@ static struct CLIDebuggerCommandSummary _debuggerCommands[] = {
 	{ "watch/c", _setWriteChangedWatchpoint, "Is", "Set a change watchpoint" },
 	{ "watch/r", _setReadWatchpoint, "Is", "Set a read watchpoint" },
 	{ "watch/w", _setWriteWatchpoint, "Is", "Set a write watchpoint" },
+	{ "watch-range", _setReadWriteRangeWatchpoint, "IIs", "Set a range watchpoint" },
+	{ "watch-range/c", _setWriteChangedRangeWatchpoint, "IIs", "Set a change range watchpoint" },
+	{ "watch-range/r", _setReadRangeWatchpoint, "IIs", "Set a read range watchpoint" },
+	{ "watch-range/w", _setWriteRangeWatchpoint, "IIs", "Set a write range watchpoint" },
 	{ "x/1", _dumpByte, "Ii", "Examine bytes at a specified offset" },
 	{ "x/2", _dumpHalfword, "Ii", "Examine halfwords at a specified offset" },
 	{ "x/4", _dumpWord, "Ii", "Examine words at a specified offset" },
-#ifdef ENABLE_SCRIPTING
-	{ "source", _source, "S", "Load a script" },
-#endif
 #if !defined(NDEBUG) && !defined(_WIN32)
 	{ "!", _breakInto, "", "Break into attached debugger (for developers)" },
 #endif
@@ -130,6 +147,8 @@ static struct CLIDebuggerCommandAlias _debuggerCommandAliases[] = {
 	{ "b", "break" },
 	{ "bt", "backtrace" },
 	{ "c", "continue" },
+	{ "eb", "enable" },
+	{ "db", "disable" },
 	{ "d", "delete" },
 	{ "dis", "disassemble" },
 	{ "disasm", "disassemble" },
@@ -146,6 +165,14 @@ static struct CLIDebuggerCommandAlias _debuggerCommandAliases[] = {
 	{ "p/x", "print/x" },
 	{ "q", "quit" },
 	{ "w", "watch" },
+	{ "watchr", "watch-range" },
+	{ "wr", "watch-range" },
+	{ "watchr/c", "watch-range/c" },
+	{ "wr/c", "watch-range/c" },
+	{ "watchr/r", "watch-range/r" },
+	{ "wr/r", "watch-range/r" },
+	{ "watchr/w", "watch-range/w" },
+	{ "wr/w", "watch-range/w" },
 	{ ".", "source" },
 	{ 0, 0 }
 };
@@ -175,7 +202,7 @@ static void _breakInto(struct CLIDebugger* debugger, struct CLIDebugVector* dv) 
 #endif
 
 static bool CLIDebuggerCheckTraceMode(struct CLIDebugger* debugger, bool requireEnabled) {
-	struct mDebuggerPlatform* platform = debugger->d.platform;
+	struct mDebuggerPlatform* platform = debugger->d.p->platform;
 	if (!platform->getStackTraceMode) {
 		debugger->backend->printf(debugger->backend, "Stack tracing is not supported by this platform.\n");
 		return false;
@@ -188,13 +215,14 @@ static bool CLIDebuggerCheckTraceMode(struct CLIDebugger* debugger, bool require
 
 static void _continue(struct CLIDebugger* debugger, struct CLIDebugVector* dv) {
 	UNUSED(dv);
-	debugger->d.state = debugger->traceRemaining != 0 ? DEBUGGER_CALLBACK : DEBUGGER_RUNNING;
+	debugger->d.needsCallback = debugger->traceRemaining != 0;
+	debugger->d.isPaused = false;
 }
 
 static void _next(struct CLIDebugger* debugger, struct CLIDebugVector* dv) {
 	UNUSED(dv);
-	struct mDebuggerPlatform* platform = debugger->d.platform;
-	debugger->d.core->step(debugger->d.core);
+	struct mDebuggerPlatform* platform = debugger->d.p->platform;
+	debugger->d.p->core->step(debugger->d.p->core);
 	if (platform->getStackTraceMode && platform->getStackTraceMode(platform) != STACK_TRACE_DISABLED) {
 		platform->updateStackTrace(platform);
 	}
@@ -205,7 +233,7 @@ static void _disassemble(struct CLIDebugger* debugger, struct CLIDebugVector* dv
 	debugger->system->disassemble(debugger->system, dv);
 }
 
-static bool _parseExpression(struct mDebugger* debugger, struct CLIDebugVector* dv, int32_t* intValue, int* segmentValue) {
+static bool _parseExpression(struct mDebuggerModule* debugger, struct CLIDebugVector* dv, int32_t* intValue, int* segmentValue) {
 	size_t args = 0;
 	struct CLIDebugVector* accum;
 	for (accum = dv; accum; accum = accum->next) {
@@ -224,7 +252,7 @@ static bool _parseExpression(struct mDebugger* debugger, struct CLIDebugVector* 
 	if (!tree) {
 		return false;
 	}
-	if (!mDebuggerEvaluateParseTree(debugger, tree, intValue, segmentValue)) {
+	if (!mDebuggerEvaluateParseTree(debugger->p, tree, intValue, segmentValue)) {
 		parseFree(tree);
 		return false;
 	}
@@ -350,7 +378,7 @@ static void _printHelp(struct CLIDebugger* debugger, struct CLIDebugVector* dv) 
 
 static void _quit(struct CLIDebugger* debugger, struct CLIDebugVector* dv) {
 	UNUSED(dv);
-	debugger->d.state = DEBUGGER_SHUTDOWN;
+	mDebuggerShutdown(debugger->d.p);
 }
 
 static void _readByte(struct CLIDebugger* debugger, struct CLIDebugVector* dv) {
@@ -361,17 +389,17 @@ static void _readByte(struct CLIDebugger* debugger, struct CLIDebugVector* dv) {
 	uint32_t address = dv->intValue;
 	uint8_t value;
 	if (dv->segmentValue >= 0) {
-		value = debugger->d.core->rawRead8(debugger->d.core, address, dv->segmentValue);
+		value = debugger->d.p->core->rawRead8(debugger->d.p->core, address, dv->segmentValue);
 	} else {
-		value = debugger->d.core->busRead8(debugger->d.core, address);
+		value = debugger->d.p->core->busRead8(debugger->d.p->core, address);
 	}
 	debugger->backend->printf(debugger->backend, " 0x%02X\n", value);
 }
 
 static void _reset(struct CLIDebugger* debugger, struct CLIDebugVector* dv) {
 	UNUSED(dv);
-	mStackTraceClear(&debugger->d.stackTrace);
-	debugger->d.core->reset(debugger->d.core);
+	mStackTraceClear(&debugger->d.p->stackTrace);
+	debugger->d.p->core->reset(debugger->d.p->core);
 	_printStatus(debugger, 0);
 }
 
@@ -383,9 +411,9 @@ static void _readHalfword(struct CLIDebugger* debugger, struct CLIDebugVector* d
 	uint32_t address = dv->intValue;
 	uint16_t value;
 	if (dv->segmentValue >= 0) {
-		value = debugger->d.core->rawRead16(debugger->d.core, address & -1, dv->segmentValue);
+		value = debugger->d.p->core->rawRead16(debugger->d.p->core, address & -1, dv->segmentValue);
 	} else {
-		value = debugger->d.core->busRead16(debugger->d.core, address & ~1);
+		value = debugger->d.p->core->busRead16(debugger->d.p->core, address & ~1);
 	}
 	debugger->backend->printf(debugger->backend, " 0x%04X\n", value);
 }
@@ -398,9 +426,9 @@ static void _readWord(struct CLIDebugger* debugger, struct CLIDebugVector* dv) {
 	uint32_t address = dv->intValue;
 	uint32_t value;
 	if (dv->segmentValue >= 0) {
-		value = debugger->d.core->rawRead32(debugger->d.core, address & -3, dv->segmentValue);
+		value = debugger->d.p->core->rawRead32(debugger->d.p->core, address & -3, dv->segmentValue);
 	} else {
-		value = debugger->d.core->busRead32(debugger->d.core, address & ~3);
+		value = debugger->d.p->core->busRead32(debugger->d.p->core, address & ~3);
 	}
 	debugger->backend->printf(debugger->backend, " 0x%08X\n", value);
 }
@@ -421,9 +449,9 @@ static void _writeByte(struct CLIDebugger* debugger, struct CLIDebugVector* dv) 
 		return;
 	}
 	if (dv->segmentValue >= 0) {
-		debugger->d.core->rawWrite8(debugger->d.core, address, value, dv->segmentValue);
+		debugger->d.p->core->rawWrite8(debugger->d.p->core, address, dv->segmentValue, value);
 	} else {
-		debugger->d.core->busWrite8(debugger->d.core, address, value);
+		debugger->d.p->core->busWrite8(debugger->d.p->core, address, value);
 	}
 }
 
@@ -443,9 +471,9 @@ static void _writeHalfword(struct CLIDebugger* debugger, struct CLIDebugVector* 
 		return;
 	}
 	if (dv->segmentValue >= 0) {
-		debugger->d.core->rawWrite16(debugger->d.core, address, value, dv->segmentValue);
+		debugger->d.p->core->rawWrite16(debugger->d.p->core, address, dv->segmentValue, value);
 	} else {
-		debugger->d.core->busWrite16(debugger->d.core, address, value);
+		debugger->d.p->core->busWrite16(debugger->d.p->core, address, value);
 	}
 }
 
@@ -458,7 +486,7 @@ static void _writeRegister(struct CLIDebugger* debugger, struct CLIDebugVector* 
 		debugger->backend->printf(debugger->backend, "%s\n", ERROR_INVALID_ARGS);
 		return;
 	}
-	if (!debugger->d.core->writeRegister(debugger->d.core, dv->charValue, &dv->next->intValue)) {
+	if (!debugger->d.p->core->writeRegister(debugger->d.p->core, dv->charValue, dv->next->intValue)) {
 		debugger->backend->printf(debugger->backend, "%s\n", ERROR_INVALID_ARGS);
 	}
 }
@@ -475,9 +503,9 @@ static void _writeWord(struct CLIDebugger* debugger, struct CLIDebugVector* dv) 
 	uint32_t address = dv->intValue;
 	uint32_t value = dv->next->intValue;
 	if (dv->segmentValue >= 0) {
-		debugger->d.core->rawWrite32(debugger->d.core, address, value, dv->segmentValue);
+		debugger->d.p->core->rawWrite32(debugger->d.p->core, address, dv->segmentValue, value);
 	} else {
-		debugger->d.core->busWrite32(debugger->d.core, address, value);
+		debugger->d.p->core->busWrite32(debugger->d.p->core, address, value);
 	}
 }
 
@@ -500,9 +528,9 @@ static void _dumpByte(struct CLIDebugger* debugger, struct CLIDebugVector* dv) {
 		for (; line > 0; --line, ++address, --words) {
 			uint32_t value;
 			if (dv->segmentValue >= 0) {
-				value = debugger->d.core->rawRead8(debugger->d.core, address, dv->segmentValue);
+				value = debugger->d.p->core->rawRead8(debugger->d.p->core, address, dv->segmentValue);
 			} else {
-				value = debugger->d.core->busRead8(debugger->d.core, address);
+				value = debugger->d.p->core->busRead8(debugger->d.p->core, address);
 			}
 			debugger->backend->printf(debugger->backend, " %02X", value);
 		}
@@ -529,9 +557,9 @@ static void _dumpHalfword(struct CLIDebugger* debugger, struct CLIDebugVector* d
 		for (; line > 0; --line, address += 2, --words) {
 			uint32_t value;
 			if (dv->segmentValue >= 0) {
-				value = debugger->d.core->rawRead16(debugger->d.core, address, dv->segmentValue);
+				value = debugger->d.p->core->rawRead16(debugger->d.p->core, address, dv->segmentValue);
 			} else {
-				value = debugger->d.core->busRead16(debugger->d.core, address);
+				value = debugger->d.p->core->busRead16(debugger->d.p->core, address);
 			}
 			debugger->backend->printf(debugger->backend, " %04X", value);
 		}
@@ -558,9 +586,9 @@ static void _dumpWord(struct CLIDebugger* debugger, struct CLIDebugVector* dv) {
 		for (; line > 0; --line, address += 4, --words) {
 			uint32_t value;
 			if (dv->segmentValue >= 0) {
-				value = debugger->d.core->rawRead32(debugger->d.core, address, dv->segmentValue);
+				value = debugger->d.p->core->rawRead32(debugger->d.p->core, address, dv->segmentValue);
 			} else {
-				value = debugger->d.core->busRead32(debugger->d.core, address);
+				value = debugger->d.p->core->busRead32(debugger->d.p->core, address);
 			}
 			debugger->backend->printf(debugger->backend, " %08X", value);
 		}
@@ -568,14 +596,14 @@ static void _dumpWord(struct CLIDebugger* debugger, struct CLIDebugVector* dv) {
 	}
 }
 
-#ifdef ENABLE_SCRIPTING
+#if defined(ENABLE_SCRIPTING) && defined(ENABLE_VFS)
 static void _source(struct CLIDebugger* debugger, struct CLIDebugVector* dv) {
 	if (!dv) {
 		debugger->backend->printf(debugger->backend, "Needs a filename\n");
 		return;
 	}
-	if (debugger->d.bridge && mScriptBridgeLoadScript(debugger->d.bridge, dv->charValue)) {
-		mScriptBridgeRun(debugger->d.bridge);
+	if (debugger->d.p->bridge && mScriptBridgeLoadScript(debugger->d.p->bridge, dv->charValue)) {
+		mScriptBridgeRun(debugger->d.p->bridge);
 	} else {
 		debugger->backend->printf(debugger->backend, "Failed to load script\n");
 	}
@@ -620,7 +648,7 @@ static void _setBreakpoint(struct CLIDebugger* debugger, struct CLIDebugVector* 
 	struct mBreakpoint breakpoint = {
 		.address = dv->intValue,
 		.segment = dv->segmentValue,
-		.type = BREAKPOINT_HARDWARE
+		.type = BREAKPOINT_HARDWARE,
 	};
 	if (dv->next && dv->next->type == CLIDV_CHAR_TYPE) {
 		struct ParseTree* tree = _parseTree((const char*[]) { dv->next->charValue, NULL });
@@ -631,7 +659,7 @@ static void _setBreakpoint(struct CLIDebugger* debugger, struct CLIDebugVector* 
 			return;
 		}
 	}
-	ssize_t id = debugger->d.platform->setBreakpoint(debugger->d.platform, &breakpoint);
+	ssize_t id = debugger->d.p->platform->setBreakpoint(debugger->d.p->platform, &debugger->d, &breakpoint);
 	if (id > 0) {
 		debugger->backend->printf(debugger->backend, INFO_BREAKPOINT_ADDED, id);
 	}
@@ -642,14 +670,15 @@ static void _setWatchpoint(struct CLIDebugger* debugger, struct CLIDebugVector* 
 		debugger->backend->printf(debugger->backend, "%s\n", ERROR_MISSING_ARGS);
 		return;
 	}
-	if (!debugger->d.platform->setWatchpoint) {
+	if (!debugger->d.p->platform->setWatchpoint) {
 		debugger->backend->printf(debugger->backend, "Watchpoints are not supported by this platform.\n");
 		return;
 	}
 	struct mWatchpoint watchpoint = {
-		.address = dv->intValue,
 		.segment = dv->segmentValue,
-		.type = type
+		.minAddress = dv->intValue,
+		.maxAddress = dv->intValue + 1,
+		.type = type,
 	};
 	if (dv->next && dv->next->type == CLIDV_CHAR_TYPE) {
 		struct ParseTree* tree = _parseTree((const char*[]) { dv->next->charValue, NULL });
@@ -660,7 +689,49 @@ static void _setWatchpoint(struct CLIDebugger* debugger, struct CLIDebugVector* 
 			return;
 		}
 	}
-	ssize_t id = debugger->d.platform->setWatchpoint(debugger->d.platform, &watchpoint);
+	ssize_t id = debugger->d.p->platform->setWatchpoint(debugger->d.p->platform, &debugger->d, &watchpoint);
+	if (id > 0) {
+		debugger->backend->printf(debugger->backend, INFO_WATCHPOINT_ADDED, id);
+	}
+}
+
+static void _setRangeWatchpoint(struct CLIDebugger* debugger, struct CLIDebugVector* dv, enum mWatchpointType type) {
+	if (!dv || dv->type != CLIDV_INT_TYPE) {
+		debugger->backend->printf(debugger->backend, "%s\n", ERROR_MISSING_ARGS);
+		return;
+	}
+	if (!dv->next || dv->next->type != CLIDV_INT_TYPE) {
+		debugger->backend->printf(debugger->backend, "%s\n", ERROR_MISSING_ARGS);
+		return;
+	}
+	if (!debugger->d.p->platform->setWatchpoint) {
+		debugger->backend->printf(debugger->backend, "Watchpoints are not supported by this platform.\n");
+		return;
+	}
+	if (dv->intValue >= dv->next->intValue) {
+		debugger->backend->printf(debugger->backend, "Range watchpoint end is before start. Note that the end of the range is not included.\n");
+		return;
+	}
+	if (dv->segmentValue != dv->next->segmentValue) {
+		debugger->backend->printf(debugger->backend, "Range watchpoint does not start and end in the same segment.\n");
+		return;
+	}
+	struct mWatchpoint watchpoint = {
+		.segment = dv->segmentValue,
+		.minAddress = dv->intValue,
+		.maxAddress = dv->next->intValue,
+		.type = type,
+	};
+	if (dv->next->next && dv->next->next->type == CLIDV_CHAR_TYPE) {
+		struct ParseTree* tree = _parseTree((const char*[]) { dv->next->next->charValue, NULL });
+		if (tree) {
+			watchpoint.condition = tree;
+		} else {
+			debugger->backend->printf(debugger->backend, "%s\n", ERROR_INVALID_ARGS);
+			return;
+		}
+	}
+	ssize_t id = debugger->d.p->platform->setWatchpoint(debugger->d.p->platform, &debugger->d, &watchpoint);
 	if (id > 0) {
 		debugger->backend->printf(debugger->backend, INFO_WATCHPOINT_ADDED, id);
 	}
@@ -682,27 +753,74 @@ static void _setWriteChangedWatchpoint(struct CLIDebugger* debugger, struct CLID
 	_setWatchpoint(debugger, dv, WATCHPOINT_WRITE_CHANGE);
 }
 
+static void _setReadWriteRangeWatchpoint(struct CLIDebugger* debugger, struct CLIDebugVector* dv) {
+	_setRangeWatchpoint(debugger, dv, WATCHPOINT_RW);
+}
+
+static void _setReadRangeWatchpoint(struct CLIDebugger* debugger, struct CLIDebugVector* dv) {
+	_setRangeWatchpoint(debugger, dv, WATCHPOINT_READ);
+}
+
+static void _setWriteRangeWatchpoint(struct CLIDebugger* debugger, struct CLIDebugVector* dv) {
+	_setRangeWatchpoint(debugger, dv, WATCHPOINT_WRITE);
+}
+
+static void _setWriteChangedRangeWatchpoint(struct CLIDebugger* debugger, struct CLIDebugVector* dv) {
+	_setRangeWatchpoint(debugger, dv, WATCHPOINT_WRITE_CHANGE);
+}
+
+static void _enableBreakpoint(struct CLIDebugger* debugger, struct CLIDebugVector* dv) {
+	if (!dv || dv->type != CLIDV_INT_TYPE) {
+		debugger->backend->printf(debugger->backend, "%s\n", ERROR_MISSING_ARGS);
+		return;
+	}
+	struct CLIDebugVector* current = dv;
+	while (current) {
+		if (current->type == CLIDV_INT_TYPE) {
+			ssize_t id = current->intValue;
+			debugger->d.p->platform->toggleBreakpoint(debugger->d.p->platform, id, true);
+		}
+		current = current->next;
+	}
+}
+
+static void _disableBreakpoint(struct CLIDebugger* debugger, struct CLIDebugVector* dv) {
+	if (!dv || dv->type != CLIDV_INT_TYPE) {
+		debugger->backend->printf(debugger->backend, "%s\n", ERROR_MISSING_ARGS);
+		return;
+	}
+	struct CLIDebugVector* current = dv;
+	while (current) {
+		if (current->type == CLIDV_INT_TYPE) {
+			ssize_t id = current->intValue;
+			debugger->d.p->platform->toggleBreakpoint(debugger->d.p->platform, id, false);
+		}
+		current = current->next;
+	}
+}
+
 static void _clearBreakpoint(struct CLIDebugger* debugger, struct CLIDebugVector* dv) {
 	if (!dv || dv->type != CLIDV_INT_TYPE) {
 		debugger->backend->printf(debugger->backend, "%s\n", ERROR_MISSING_ARGS);
 		return;
 	}
 	uint64_t id = dv->intValue;
-	debugger->d.platform->clearBreakpoint(debugger->d.platform, id);
+	debugger->d.p->platform->clearBreakpoint(debugger->d.p->platform, id);
 }
 
 static void _listBreakpoints(struct CLIDebugger* debugger, struct CLIDebugVector* dv) {
 	UNUSED(dv);
 	struct mBreakpointList breakpoints;
 	mBreakpointListInit(&breakpoints, 0);
-	debugger->d.platform->listBreakpoints(debugger->d.platform, &breakpoints);
+	debugger->d.p->platform->listBreakpoints(debugger->d.p->platform, &debugger->d, &breakpoints);
 	size_t i;
 	for (i = 0; i < mBreakpointListSize(&breakpoints); ++i) {
 		struct mBreakpoint* breakpoint = mBreakpointListGetPointer(&breakpoints, i);
+		char status = breakpoint->disabled ? 'D' : 'E';
 		if (breakpoint->segment >= 0) {
-			debugger->backend->printf(debugger->backend, "%" PRIz "i: %02X:%X\n", breakpoint->id, breakpoint->segment, breakpoint->address);
+			debugger->backend->printf(debugger->backend, "%c %" PRIz "i: %02X:%X\n", status, breakpoint->id, breakpoint->segment, breakpoint->address);
 		} else {
-			debugger->backend->printf(debugger->backend, "%" PRIz "i: 0x%X\n", breakpoint->id, breakpoint->address);
+			debugger->backend->printf(debugger->backend, "%c %" PRIz "i: 0x%X\n", status, breakpoint->id, breakpoint->address);
 		}
 	}
 	mBreakpointListDeinit(&breakpoints);
@@ -712,14 +830,23 @@ static void _listWatchpoints(struct CLIDebugger* debugger, struct CLIDebugVector
 	UNUSED(dv);
 	struct mWatchpointList watchpoints;
 	mWatchpointListInit(&watchpoints, 0);
-	debugger->d.platform->listWatchpoints(debugger->d.platform, &watchpoints);
+	debugger->d.p->platform->listWatchpoints(debugger->d.p->platform, &debugger->d, &watchpoints);
 	size_t i;
 	for (i = 0; i < mWatchpointListSize(&watchpoints); ++i) {
 		struct mWatchpoint* watchpoint = mWatchpointListGetPointer(&watchpoints, i);
+		char status = watchpoint->disabled ? 'D' : 'E';
 		if (watchpoint->segment >= 0) {
-			debugger->backend->printf(debugger->backend, "%" PRIz "i: %02X:%X\n", watchpoint->id, watchpoint->segment, watchpoint->address);
+			if (watchpoint->maxAddress == watchpoint->minAddress + 1) {
+				debugger->backend->printf(debugger->backend, "%c %" PRIz "i: %02X:%X\n", status, watchpoint->id, watchpoint->segment, watchpoint->minAddress);
+			} else {
+				debugger->backend->printf(debugger->backend, "%c %" PRIz "i: %02X:%X-%X\n", status, watchpoint->id, watchpoint->segment, watchpoint->minAddress, watchpoint->maxAddress);
+			}
 		} else {
-			debugger->backend->printf(debugger->backend, "%" PRIz "i: 0x%X\n", watchpoint->id, watchpoint->address);
+			if (watchpoint->maxAddress == watchpoint->minAddress + 1) {
+				debugger->backend->printf(debugger->backend, "%c %" PRIz "i: 0x%X\n", status, watchpoint->id, watchpoint->minAddress);
+			} else {
+				debugger->backend->printf(debugger->backend, "%c %" PRIz "i: 0x%X-0x%X\n", status, watchpoint->id, watchpoint->minAddress, watchpoint->maxAddress);
+			}
 		}
 	}
 	mWatchpointListDeinit(&watchpoints);
@@ -740,14 +867,18 @@ static void _trace(struct CLIDebugger* debugger, struct CLIDebugVector* dv) {
 		debugger->traceVf->close(debugger->traceVf);
 		debugger->traceVf = NULL;
 	}
+	debugger->d.needsCallback = debugger->traceRemaining != 0;
 	if (debugger->traceRemaining == 0) {
 		return;
 	}
+#ifdef ENABLE_VFS
 	if (dv->next && dv->next->charValue) {
 		debugger->traceVf = VFileOpen(dv->next->charValue, O_CREAT | O_WRONLY | O_APPEND);
 	}
+#endif
 	if (_doTrace(debugger)) {
-		debugger->d.state = DEBUGGER_CALLBACK;
+		debugger->d.isPaused = false;
+		mDebuggerUpdatePaused(debugger->d.p);
 	} else {
 		debugger->system->printStatus(debugger->system);
 	}
@@ -757,7 +888,7 @@ static bool _doTrace(struct CLIDebugger* debugger) {
 	char trace[1024];
 	trace[sizeof(trace) - 1] = '\0';
 	size_t traceSize = sizeof(trace) - 2;
-	debugger->d.platform->trace(debugger->d.platform, trace, &traceSize);
+	debugger->d.p->platform->trace(debugger->d.p->platform, trace, &traceSize);
 	if (traceSize + 2 <= sizeof(trace)) {
 		trace[traceSize] = '\n';
 		trace[traceSize + 1] = '\0';
@@ -775,6 +906,7 @@ static bool _doTrace(struct CLIDebugger* debugger) {
 			debugger->traceVf->close(debugger->traceVf);
 			debugger->traceVf = NULL;
 		}
+		debugger->d.needsCallback = false;
 		return false;
 	}
 	return true;
@@ -787,7 +919,7 @@ static void _printStatus(struct CLIDebugger* debugger, struct CLIDebugVector* dv
 
 static void _events(struct CLIDebugger* debugger, struct CLIDebugVector* dv) {
 	UNUSED(dv);
-	struct mTiming* timing = debugger->d.core->timing;
+	struct mTiming* timing = debugger->d.p->core->timing;
 	struct mTimingEvent* next = timing->root;
 	for (; next; next = next->next) {
 		debugger->backend->printf(debugger->backend, "%s in %i cycles\n", next->name, mTimingUntil(timing, next));
@@ -812,7 +944,7 @@ struct CLIDebugVector* CLIDVParse(struct CLIDebugger* debugger, const char* stri
 	if (!parseLexedExpression(tree, &lv)) {
 		dvTemp.type = CLIDV_ERROR_TYPE;
 	} else {
-		if (!mDebuggerEvaluateParseTree(&debugger->d, tree, &dvTemp.intValue, &dvTemp.segmentValue)) {
+		if (!mDebuggerEvaluateParseTree(debugger->d.p, tree, &dvTemp.intValue, &dvTemp.segmentValue)) {
 			dvTemp.type = CLIDV_ERROR_TYPE;
 		}
 	}
@@ -1003,10 +1135,16 @@ bool CLIDebuggerRunCommand(struct CLIDebugger* debugger, const char* line, size_
 	if (result < 0) {
 		debugger->backend->printf(debugger->backend, "Command not found\n");
 	}
-	return false;
+	return result > 0;
 }
 
-static void _commandLine(struct mDebugger* debugger) {
+void CLIDebuggerContinue(struct CLIDebugger* debugger) {
+	debugger->d.needsCallback = debugger->traceRemaining != 0;
+	debugger->d.isPaused = false;
+	mDebuggerUpdatePaused(debugger->d.p);
+}
+
+static void _commandLine(struct mDebuggerModule* debugger, int32_t timeoutMs) {
 	struct CLIDebugger* cliDebugger = (struct CLIDebugger*) debugger;
 	const char* line;
 	size_t len;
@@ -1015,14 +1153,19 @@ static void _commandLine(struct mDebugger* debugger) {
 	} else {
 		_printStatus(cliDebugger, 0);
 	}
-	while (debugger->state == DEBUGGER_PAUSED) {
-		line = cliDebugger->backend->readline(cliDebugger->backend, &len);
-		if (!line || len == 0) {
-			debugger->state = DEBUGGER_SHUTDOWN;
+	while (debugger->isPaused && !mDebuggerIsShutdown(debugger->p)) {
+		int poll = cliDebugger->backend->poll(cliDebugger->backend, timeoutMs);
+		if (poll <= 0) {
+			if (poll < 0) {
+				mDebuggerShutdown(debugger->p);
+			} else {
+				cliDebugger->skipStatus = true;
+			}
 			return;
 		}
-		if (line[0] == '\033') {
-			cliDebugger->skipStatus = true;
+		line = cliDebugger->backend->readline(cliDebugger->backend, &len);
+		if (!line || len == 0) {
+			mDebuggerShutdown(debugger->p);
 			return;
 		}
 		if (line[0] == '\n') {
@@ -1041,7 +1184,7 @@ static void _commandLine(struct mDebugger* debugger) {
 	}
 }
 
-static void _reportEntry(struct mDebugger* debugger, enum mDebuggerEntryReason reason, struct mDebuggerEntryInfo* info) {
+static void _reportEntry(struct mDebuggerModule* debugger, enum mDebuggerEntryReason reason, struct mDebuggerEntryInfo* info) {
 	struct CLIDebugger* cliDebugger = (struct CLIDebugger*) debugger;
 	if (cliDebugger->traceRemaining > 0) {
 		cliDebugger->traceRemaining = 0;
@@ -1083,7 +1226,7 @@ static void _reportEntry(struct mDebugger* debugger, enum mDebuggerEntryReason r
 	case DEBUGGER_ENTER_STACK:
 		if (info) {
 			if (info->type.st.traceType == STACK_TRACE_BREAK_ON_CALL) {
-				struct mStackTrace* stack = &cliDebugger->d.stackTrace;
+				struct mStackTrace* stack = &cliDebugger->d.p->stackTrace;
 				struct mStackFrame* frame = mStackTraceGetFrame(stack, 0);
 				if (frame->interrupt) {
 					cliDebugger->backend->printf(cliDebugger->backend, "Hit interrupt at at 0x%08X\n", info->address);
@@ -1101,7 +1244,7 @@ static void _reportEntry(struct mDebugger* debugger, enum mDebuggerEntryReason r
 	}
 }
 
-static void _cliDebuggerInit(struct mDebugger* debugger) {
+static void _cliDebuggerInit(struct mDebuggerModule* debugger) {
 	struct CLIDebugger* cliDebugger = (struct CLIDebugger*) debugger;
 	cliDebugger->traceRemaining = 0;
 	cliDebugger->traceVf = NULL;
@@ -1112,7 +1255,7 @@ static void _cliDebuggerInit(struct mDebugger* debugger) {
 	}
 }
 
-static void _cliDebuggerDeinit(struct mDebugger* debugger) {
+static void _cliDebuggerDeinit(struct mDebuggerModule* debugger) {
 	struct CLIDebugger* cliDebugger = (struct CLIDebugger*) debugger;
 	if (cliDebugger->traceVf) {
 		cliDebugger->traceVf->close(cliDebugger->traceVf);
@@ -1132,23 +1275,22 @@ static void _cliDebuggerDeinit(struct mDebugger* debugger) {
 	}
 }
 
-static void _cliDebuggerCustom(struct mDebugger* debugger) {
+static void _cliDebuggerCustom(struct mDebuggerModule* debugger) {
 	struct CLIDebugger* cliDebugger = (struct CLIDebugger*) debugger;
-	bool retain = true;
-	enum mDebuggerState next = DEBUGGER_RUNNING;
 	if (cliDebugger->traceRemaining) {
-		retain = _doTrace(cliDebugger) && retain;
-		next = DEBUGGER_PAUSED;
+		if (!_doTrace(cliDebugger)) {
+			debugger->isPaused = true;
+			debugger->needsCallback = false;
+		}
 	}
-	if (cliDebugger->system) {
-		retain = cliDebugger->system->custom(cliDebugger->system) && retain;
+	if (cliDebugger->system && cliDebugger->system->custom) {
+		debugger->needsCallback = cliDebugger->system->custom(cliDebugger->system) || debugger->needsCallback;
 	}
-	if (!retain && debugger->state == DEBUGGER_CALLBACK) {
-		debugger->state = next;
-	}
+
+	mDebuggerUpdatePaused(debugger->p);
 }
 
-static void _cliDebuggerInterrupt(struct mDebugger* debugger) {
+static void _cliDebuggerInterrupt(struct mDebuggerModule* debugger) {
 	struct CLIDebugger* cliDebugger = (struct CLIDebugger*) debugger;
 	if (cliDebugger->backend->interrupt) {
 		cliDebugger->backend->interrupt(cliDebugger->backend);
@@ -1244,13 +1386,13 @@ static void _backtrace(struct CLIDebugger* debugger, struct CLIDebugVector* dv) 
 	if (!CLIDebuggerCheckTraceMode(debugger, true)) {
 		return;
 	}
-	struct mStackTrace* stack = &debugger->d.stackTrace;
+	struct mStackTrace* stack = &debugger->d.p->stackTrace;
 	ssize_t frames = mStackTraceGetDepth(stack);
 	if (dv && dv->type == CLIDV_INT_TYPE && dv->intValue < frames) {
 		frames = dv->intValue;
 	}
 	ssize_t i;
-	struct mDebuggerSymbols* symbolTable = debugger->d.core->symbolTable;
+	struct mDebuggerSymbols* symbolTable = debugger->d.p->core->symbolTable;
 	for (i = 0; i < frames; ++i) {
 		char trace[1024];
 		size_t traceSize = sizeof(trace) - 2;
@@ -1264,7 +1406,7 @@ static void _finish(struct CLIDebugger* debugger, struct CLIDebugVector* dv) {
 	if (!CLIDebuggerCheckTraceMode(debugger, true)) {
 		return;
 	}
-	struct mStackTrace* stack = &debugger->d.stackTrace;
+	struct mStackTrace* stack = &debugger->d.p->stackTrace;
 	struct mStackFrame* frame = mStackTraceGetFrame(stack, 0);
 	if (!frame) {
 		debugger->backend->printf(debugger->backend, "No current stack frame.\n");
@@ -1290,7 +1432,7 @@ static void _setStackTraceMode(struct CLIDebugger* debugger, struct CLIDebugVect
 		debugger->backend->printf(debugger->backend, "%s\n", ERROR_INVALID_ARGS);
 		return;
 	}
-	struct mDebuggerPlatform* platform = debugger->d.platform;
+	struct mDebuggerPlatform* platform = debugger->d.p->platform;
 	if (strcmp(dv->charValue, "off") == 0) {
 		platform->setStackTraceMode(platform, STACK_TRACE_DISABLED);
 	} else if (strcmp(dv->charValue, "trace-only") == 0) {
@@ -1306,8 +1448,9 @@ static void _setStackTraceMode(struct CLIDebugger* debugger, struct CLIDebugVect
 	}
 }
 
+#ifdef ENABLE_VFS
 static void _loadSymbols(struct CLIDebugger* debugger, struct CLIDebugVector* dv) {
-	struct mDebuggerSymbols* symbolTable = debugger->d.core->symbolTable;
+	struct mDebuggerSymbols* symbolTable = debugger->d.p->core->symbolTable;
 	if (!symbolTable) {
 		debugger->backend->printf(debugger->backend, "No symbol table available.\n");
 		return;
@@ -1328,9 +1471,7 @@ static void _loadSymbols(struct CLIDebugger* debugger, struct CLIDebugVector* dv
 #ifdef USE_ELF
 	struct ELF* elf = ELFOpen(vf);
 	if (elf) {
-#ifdef USE_DEBUGGERS
 		mCoreLoadELFSymbols(symbolTable, elf);
-#endif
 		ELFClose(elf);
 	} else
 #endif
@@ -1339,9 +1480,10 @@ static void _loadSymbols(struct CLIDebugger* debugger, struct CLIDebugVector* dv
 	}
 	vf->close(vf);
 }
+#endif
 
 static void _setSymbol(struct CLIDebugger* debugger, struct CLIDebugVector* dv) {
-	struct mDebuggerSymbols* symbolTable = debugger->d.core->symbolTable;
+	struct mDebuggerSymbols* symbolTable = debugger->d.p->core->symbolTable;
 	if (!symbolTable) {
 		debugger->backend->printf(debugger->backend, "No symbol table available.\n");
 		return;
@@ -1358,7 +1500,7 @@ static void _setSymbol(struct CLIDebugger* debugger, struct CLIDebugVector* dv) 
 }
 
 static void _findSymbol(struct CLIDebugger* debugger, struct CLIDebugVector* dv) {
-	struct mDebuggerSymbols* symbolTable = debugger->d.core->symbolTable;
+	struct mDebuggerSymbols* symbolTable = debugger->d.p->core->symbolTable;
 	if (!symbolTable) {
 		debugger->backend->printf(debugger->backend, "No symbol table available.\n");
 		return;

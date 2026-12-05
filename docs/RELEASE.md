@@ -2,11 +2,11 @@
 
 ## 自动发布（GitHub Actions，推荐）
 
-`.github/workflows/release.yml` 会在推送 `v*` 标签时构建 Windows 安装版与便携版并发布到 Releases。
+`.github/workflows/release.yml` 会在推送 `v*` 标签时构建 Windows x64 安装版并发布到 Releases。PR 先运行类型检查、Lint、测试和构建。
 
 ```bash
-git tag v1.0.1
-git push origin v1.0.1
+git tag v1.0.2
+git push origin v1.0.2
 ```
 
 > 该工作流文件需要仓库 token 具备 `workflow` 权限才能推送：
@@ -15,19 +15,18 @@ git push origin v1.0.1
 ## 本地发布（CI 不可用时）
 
 ```bash
-npm run dist:nsis        # 安装版 → release/GBA-Studio-<版本>-x64.exe
-npm run dist:portable    # 便携版 → release/GBA-Studio-<版本>-Portable.exe
+npm run build
+npx electron-builder --win nsis --publish never
 ```
 
 打包完成后手工建 Release：
 
 ```bash
-gh release create v1.0.1 \
-  "release/GBA-Studio-1.0.1-x64.exe" \
-  "release/GBA-Studio-1.0.1-Portable.exe" \
-  "release/GBA-Studio-1.0.1-x64.exe.blockmap" \
+gh release create v1.0.2 --verify-tag \
+  "release/GBA-Studio-1.0.2-x64.exe" \
+  "release/GBA-Studio-1.0.2-x64.exe.blockmap" \
   "release/latest.yml" \
-  --title "v1.0.1" --notes "变更说明"
+  --title "v1.0.2" --notes "变更说明"
 ```
 
 `latest.yml` 必须一起上传，否则安装版检测不到更新。
@@ -53,4 +52,3 @@ gh release create v1.0.1 \
   `ELECTRON_BUILDER_BINARIES_MIRROR` 用于在 GitHub Releases 下载 nsis/winCodeSign 资源超时的网络环境下改走国内镜像。
 - 注意：`-c.win.signAndEditExecutable=false` 会跳过 rcedit，exe 图标与版本信息保持 Electron 默认值；
   需要正规图标的发行版请在管理员终端（或开启 Windows 开发者模式的机器）里去掉该参数重新打包。
-- `npm run repack:asar` 是手动重打包 app.asar 的降级方案，需要先有 `release/win-unpacked`

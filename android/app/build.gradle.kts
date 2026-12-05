@@ -91,6 +91,7 @@ dependencies {
     implementation(libs.androidx.activity.compose)
     implementation(libs.androidx.navigation.compose)
     implementation(libs.androidx.documentfile)
+    implementation(libs.zxing.embedded)
     implementation(libs.kotlinx.coroutines.android)
 
     implementation(platform(libs.compose.bom))

@@ -32,7 +32,7 @@ export class LogService {
       this.sized = true;
     } catch { /* 日志初始化失败不致命 */ }
     this.write('info', '=== GBA Studio started ===');
-    this.write('info', `Data dir: ${this.paths.dataDir} (portable=${this.paths.portable})`);
+    this.write('info', `Data dir: ${this.paths.dataDir}`);
   }
 
   private write(level: LogLevel, message: string): void {

@@ -8,9 +8,9 @@
 #include <mgba/core/core.h>
 #include <mgba/internal/debugger/symbols.h>
 #include <mgba/internal/gb/cheats.h>
+#include <mgba/internal/gb/debugger/cli.h>
 #include <mgba/internal/gb/debugger/debugger.h>
 #include <mgba/internal/gb/debugger/symbols.h>
-#include <mgba/internal/gb/extra/cli.h>
 #include <mgba/internal/gb/io.h>
 #include <mgba/internal/gb/gb.h>
 #include <mgba/internal/gb/mbc.h>
@@ -21,8 +21,10 @@
 #include <mgba/internal/sm83/sm83.h>
 #include <mgba/internal/sm83/debugger/debugger.h>
 #include <mgba-util/crc32.h>
+#include <mgba-util/md5.h>
 #include <mgba-util/memory.h>
 #include <mgba-util/patch.h>
+#include <mgba-util/sha1.h>
 #include <mgba-util/vfs.h>
 
 static const struct mCoreChannelInfo _GBVideoLayers[] = {
@@ -60,6 +62,15 @@ static const struct mCoreMemoryBlock _GBCMemoryBlocks[] = {
 	{ GB_BASE_HRAM, "hram", "HRAM", "High RAM", GB_BASE_HRAM, GB_BASE_HRAM + GB_SIZE_HRAM, GB_SIZE_HRAM, mCORE_MEMORY_RW | mCORE_MEMORY_MAPPED },
 };
 
+static const struct mCoreScreenRegion _GBScreenRegions[] = {
+	{ 0, "Screen", 0, 0, GB_VIDEO_HORIZONTAL_PIXELS, GB_VIDEO_VERTICAL_PIXELS }
+};
+
+static const struct mCoreScreenRegion _SGBScreenRegions[] = {
+	{ 0, "Screen", (SGB_VIDEO_HORIZONTAL_PIXELS - GB_VIDEO_HORIZONTAL_PIXELS) / 2, (SGB_VIDEO_VERTICAL_PIXELS - GB_VIDEO_VERTICAL_PIXELS) / 2, GB_VIDEO_HORIZONTAL_PIXELS, GB_VIDEO_VERTICAL_PIXELS },
+	{ 1, "Border", 0, 0, SGB_VIDEO_HORIZONTAL_PIXELS, SGB_VIDEO_VERTICAL_PIXELS },
+};
+
 static const struct mCoreRegisterInfo _GBRegisters[] = {
 	{ "b", NULL, 1, 0xFF, mCORE_REGISTER_GPR },
 	{ "c", NULL, 1, 0xFF, mCORE_REGISTER_GPR },
@@ -90,6 +101,8 @@ struct GBCore {
 	uint8_t keys;
 	struct mCPUComponent* components[CPU_COMPONENT_MAX];
 	const struct Configuration* overrides;
+	struct GBCartridgeOverride override;
+	bool hasOverride;
 	struct mDebuggerPlatform* debuggerPlatform;
 	struct mCheatDevice* cheatDevice;
 	struct mCoreMemoryBlock memoryBlocks[8];
@@ -115,6 +128,8 @@ static bool _GBCoreInit(struct mCore* core) {
 	gbcore->logContext = NULL;
 #endif
 	memcpy(gbcore->memoryBlocks, _GBMemoryBlocks, sizeof(_GBMemoryBlocks));
+	memset(&gbcore->override, 0, sizeof(gbcore->override));
+	gbcore->hasOverride = false;
 
 	GBCreate(gb);
 	memset(gbcore->components, 0, sizeof(gbcore->components));
@@ -136,10 +151,10 @@ static bool _GBCoreInit(struct mCore* core) {
 	gbcore->keys = 0;
 	gb->keySource = &gbcore->keys;
 
-#if !defined(MINIMAL_CORE) || MINIMAL_CORE < 2
+#if defined(ENABLE_VFS) && defined(ENABLE_DIRECTORIES)
 	mDirectorySetInit(&core->dirs);
 #endif
-	
+
 	return true;
 }
 
@@ -148,10 +163,10 @@ static void _GBCoreDeinit(struct mCore* core) {
 	GBDestroy(core->board);
 	mappedMemoryFree(core->cpu, sizeof(struct SM83Core));
 	mappedMemoryFree(core->board, sizeof(struct GB));
-#if !defined(MINIMAL_CORE) || MINIMAL_CORE < 2
+#if defined(ENABLE_VFS) && defined(ENABLE_DIRECTORIES)
 	mDirectorySetDeinit(&core->dirs);
 #endif
-#ifdef USE_DEBUGGERS
+#ifdef ENABLE_DEBUGGERS
 	if (core->symbolTable) {
 		mDebuggerSymbolTableDestroy(core->symbolTable);
 	}
@@ -355,18 +370,46 @@ static void _GBCoreReloadConfigOption(struct mCore* core, const char* option, co
 	}
 }
 
-static void _GBCoreDesiredVideoDimensions(const struct mCore* core, unsigned* width, unsigned* height) {
+static void _GBCoreSetOverride(struct mCore* core, const void* override) {
+	struct GBCore* gbcore = (struct GBCore*) core;
+	memcpy(&gbcore->override, override, sizeof(gbcore->override));
+	gbcore->hasOverride = true;
+}
+
+static void _GBCoreBaseVideoSize(const struct mCore* core, unsigned* width, unsigned* height) {
+	UNUSED(core);
+	*width = SGB_VIDEO_HORIZONTAL_PIXELS;
+	*height = SGB_VIDEO_VERTICAL_PIXELS;
+}
+
+static void _GBCoreCurrentVideoSize(const struct mCore* core, unsigned* width, unsigned* height) {
 	const struct GB* gb = core->board;
 	if (gb && (!(gb->model & GB_MODEL_SGB) || !gb->video.sgbBorders)) {
 		*width = GB_VIDEO_HORIZONTAL_PIXELS;
 		*height = GB_VIDEO_VERTICAL_PIXELS;
 	} else {
-		*width = 256;
-		*height = 224;
+		*width = SGB_VIDEO_HORIZONTAL_PIXELS;
+		*height = SGB_VIDEO_VERTICAL_PIXELS;
 	}
 }
 
-static void _GBCoreSetVideoBuffer(struct mCore* core, color_t* buffer, size_t stride) {
+static unsigned _GBCoreVideoScale(const struct mCore* core) {
+	UNUSED(core);
+	return 1;
+}
+
+static size_t _GBCoreScreenRegions(const struct mCore* core, const struct mCoreScreenRegion** regions) {
+	const struct GB* gb = core->board;
+	if (gb && (!(gb->model & GB_MODEL_SGB) || !gb->video.sgbBorders)) {
+		*regions = _GBScreenRegions;
+		return 1;
+	} else {
+		*regions = _SGBScreenRegions;
+		return 2;
+	}
+}
+
+static void _GBCoreSetVideoBuffer(struct mCore* core, mColor* buffer, size_t stride) {
 	struct GBCore* gbcore = (struct GBCore*) core;
 	gbcore->renderer.outputBuffer = buffer;
 	gbcore->renderer.outputBufferStride = stride;
@@ -387,16 +430,9 @@ static void _GBCorePutPixels(struct mCore* core, const void* buffer, size_t stri
 	gbcore->renderer.d.putPixels(&gbcore->renderer.d, stride, buffer);
 }
 
-static struct blip_t* _GBCoreGetAudioChannel(struct mCore* core, int ch) {
+static struct mAudioBuffer* _GBCoreGetAudioBuffer(struct mCore* core) {
 	struct GB* gb = core->board;
-	switch (ch) {
-	case 0:
-		return gb->audio.left;
-	case 1:
-		return gb->audio.right;
-	default:
-		return NULL;
-	}
+	return &gb->audio.buffer;
 }
 
 static void _GBCoreSetAudioBufferSize(struct mCore* core, size_t samples) {
@@ -404,14 +440,31 @@ static void _GBCoreSetAudioBufferSize(struct mCore* core, size_t samples) {
 	GBAudioResizeBuffer(&gb->audio, samples);
 }
 
+static unsigned _GBCoreAudioSampleRate(const struct mCore* core) {
+	UNUSED(core);
+	return 131072;
+}
+
 static size_t _GBCoreGetAudioBufferSize(struct mCore* core) {
 	struct GB* gb = core->board;
 	return gb->audio.samples;
 }
 
-static void _GBCoreAddCoreCallbacks(struct mCore* core, struct mCoreCallbacks* coreCallbacks) {
+static void _GBCoreAddCoreCallbacks(struct mCore* core, const struct mCoreCallbacks* coreCallbacks) {
 	struct GB* gb = core->board;
 	*mCoreCallbacksListAppend(&gb->coreCallbacks) = *coreCallbacks;
+}
+
+static void _GBCoreRemoveCoreCallbacks(struct mCore* core, const struct mCoreCallbacks* coreCallbacks) {
+	struct GB* gb = core->board;
+	size_t i;
+
+	for (i = 0; i < mCoreCallbacksListSize(&gb->coreCallbacks); ++i) {
+		if (memcmp(mCoreCallbacksListGetConstPointer(&gb->coreCallbacks, i), coreCallbacks, sizeof(*coreCallbacks)) == 0) {
+			mCoreCallbacksListShift(&gb->coreCallbacks, i, 1);
+			break;
+		}
+	}
 }
 
 static void _GBCoreClearCoreCallbacks(struct mCore* core) {
@@ -424,7 +477,7 @@ static void _GBCoreSetAVStream(struct mCore* core, struct mAVStream* stream) {
 	gb->stream = stream;
 	if (stream && stream->videoDimensionsChanged) {
 		unsigned width, height;
-		core->desiredVideoDimensions(core, &width, &height);
+		core->currentVideoSize(core, &width, &height);
 		stream->videoDimensionsChanged(stream, width, height);
 	}
 	if (stream && stream->audioRateChanged) {
@@ -490,6 +543,24 @@ static void _GBCoreChecksum(const struct mCore* core, void* data, enum mCoreChec
 	case mCHECKSUM_CRC32:
 		memcpy(data, &gb->romCrc32, sizeof(gb->romCrc32));
 		break;
+	case mCHECKSUM_MD5:
+		if (gb->romVf) {
+			md5File(gb->romVf, data);
+		} else if (gb->memory.rom && gb->isPristine) {
+			md5Buffer(gb->memory.rom, gb->pristineRomSize, data);
+		} else {
+			md5Buffer("", 0, data);
+		}
+		break;
+	case mCHECKSUM_SHA1:
+		if (gb->romVf) {
+			sha1File(gb->romVf, data);
+		} else if (gb->memory.rom && gb->isPristine) {
+			sha1Buffer(gb->memory.rom, gb->pristineRomSize, data);
+		} else {
+			sha1Buffer("", 0, data);
+		}
+		break;
 	}
 	return;
 }
@@ -510,14 +581,15 @@ static void _GBCoreReset(struct mCore* core) {
 			mCoreConfigGetIntValue(&core->config, "useCgbColors", &doColorOverride);
 		}
 
-		struct GBCartridgeOverride override;
 		const struct GBCartridge* cart = (const struct GBCartridge*) &gb->memory.rom[0x100];
-		override.headerCrc32 = doCrc32(cart, sizeof(*cart));
-		bool modelOverride = GBOverrideFind(gbcore->overrides, &override) || (doColorOverride && GBOverrideColorFind(&override, doColorOverride));
-		if (modelOverride) {
-			GBOverrideApply(gb, &override);
+		if (!gbcore->hasOverride) {
+			gbcore->override.headerCrc32 = doCrc32(cart, sizeof(*cart));
+			gbcore->hasOverride = GBOverrideFind(gbcore->overrides, &gbcore->override) || (doColorOverride && GBOverrideColorFind(&gbcore->override, doColorOverride));
 		}
-		if (!modelOverride || override.model == GB_MODEL_AUTODETECT) {
+		if (gbcore->hasOverride) {
+			GBOverrideApply(gb, &gbcore->override);
+		}
+		if (!gbcore->hasOverride || gbcore->override.model == GB_MODEL_AUTODETECT) {
 			const char* modelGB = mCoreConfigGetValue(&core->config, "gb.model");
 			const char* modelSGB = mCoreConfigGetValue(&core->config, "sgb.model");
 			const char* modelCGB = mCoreConfigGetValue(&core->config, "cgb.model");
@@ -557,7 +629,7 @@ static void _GBCoreReset(struct mCore* core) {
 		}
 	}
 
-#if !defined(MINIMAL_CORE) || MINIMAL_CORE < 2
+#ifdef ENABLE_VFS
 	if (!gb->biosVf && core->opts.useBios) {
 		struct VFile* bios = NULL;
 		bool found = false;
@@ -601,6 +673,7 @@ static void _GBCoreReset(struct mCore* core) {
 				bios = NULL;
 			}
 		}
+#if defined(ENABLE_VFS) && defined(ENABLE_DIRECTORIES)
 		if (!found) {
 			char path[PATH_MAX];
 			mCoreConfigDirectory(path, PATH_MAX);
@@ -629,6 +702,7 @@ static void _GBCoreReset(struct mCore* core) {
 				bios = NULL;
 			}
 		}
+#endif
 		if (found && bios) {
 			GBLoadBIOS(gb, bios);
 		}
@@ -656,6 +730,8 @@ static void _GBCoreReset(struct mCore* core) {
 			--gbcore->memoryBlocks[i].maxSegment;
 		}
 	}
+
+	mCALLBACKS_INVOKE(gb, memoryBlocksChanged);
 
 	SM83Reset(core->cpu);
 
@@ -703,6 +779,18 @@ static bool _GBCoreSaveState(struct mCore* core, void* state) {
 	return true;
 }
 
+static bool _GBCoreLoadExtraState(struct mCore* core, const struct mStateExtdata* extdata) {
+	UNUSED(core);
+	UNUSED(extdata);
+	return true;
+}
+
+static bool _GBCoreSaveExtraState(struct mCore* core, struct mStateExtdata* extdata) {
+	UNUSED(core);
+	UNUSED(extdata);
+	return true;
+}
+
 static void _GBCoreSetKeys(struct mCore* core, uint32_t keys) {
 	struct GBCore* gbcore = (struct GBCore*) core;
 	gbcore->keys = keys;
@@ -730,23 +818,37 @@ static uint32_t _GBCoreFrameCounter(const struct mCore* core) {
 	return gb->video.frameCounter;
 }
 
-static int32_t _GBCoreFrameCycles(const  struct mCore* core) {
-	UNUSED(core);
-	return GB_VIDEO_TOTAL_LENGTH;
+static int32_t _GBCoreFrameCycles(const struct mCore* core) {
+	const struct GB* gb = core->board;
+	if (gb->model >= GB_MODEL_CGB) {
+		return GB_VIDEO_TOTAL_LENGTH << 1;
+	} else {
+		return GB_VIDEO_TOTAL_LENGTH;
+	}
 }
 
 static int32_t _GBCoreFrequency(const struct mCore* core) {
-	UNUSED(core);
-	// TODO: GB differences
-	return DMG_SM83_FREQUENCY;
+	const struct GB* gb = core->board;
+	if (gb->model == GB_MODEL_SGB) {
+		return SGB_SM83_FREQUENCY;
+	} else if (gb->model >= GB_MODEL_CGB) {
+		return CGB_SM83_FREQUENCY;
+	} else {
+		return DMG_SM83_FREQUENCY;
+	}
 }
 
-static void _GBCoreGetGameTitle(const struct mCore* core, char* title) {
-	GBGetGameTitle(core->board, title);
+static int32_t _GBCoreTimingFrequency(const struct mCore* core) {
+	const struct GB* gb = core->board;
+	if (gb->model == GB_MODEL_SGB) {
+		return SGB_SM83_FREQUENCY * 2;
+	} else {
+		return CGB_SM83_FREQUENCY;
+	}
 }
 
-static void _GBCoreGetGameCode(const struct mCore* core, char* title) {
-	GBGetGameCode(core->board, title);
+static void _GBCoreGetGameInfo(const struct mCore* core, struct mGameInfo* info) {
+	GBGetGameInfo(core->board, info);
 }
 
 static void _GBCoreSetPeripheral(struct mCore* core, int type, void* periph) {
@@ -763,6 +865,20 @@ static void _GBCoreSetPeripheral(struct mCore* core, int type, void* periph) {
 		break;
 	default:
 		return;
+	}
+}
+
+static void* _GBCoreGetPeripheral(struct mCore* core, int type) {
+	struct GB* gb = core->board;
+	switch (type) {
+	case mPERIPH_ROTATION:
+		return gb->memory.rotation;
+	case mPERIPH_RUMBLE:
+		return gb->memory.rumble;
+	case mPERIPH_IMAGE_SOURCE:
+		return gb->memory.cam;
+	default:
+		return NULL;
 	}
 }
 
@@ -875,136 +991,133 @@ static size_t _GBCoreListRegisters(const struct mCore* core, const struct mCoreR
 	return sizeof(_GBRegisters) / sizeof(*_GBRegisters);
 }
 
-static bool _GBCoreReadRegister(const struct mCore* core, const char* name, void* out) {
+static bool _GBCoreReadRegister(const struct mCore* core, const char* name, int32_t* out) {
 	struct SM83Core* cpu = core->cpu;
-	uint16_t* value16 = out;
-	uint8_t* value8 = out;
 
 	if (strcasecmp(name, "b") == 0) {
-		*value8 = cpu->b;
+		*out = cpu->b;
 		return true;
 	}
 	if (strcasecmp(name, "c") == 0) {
-		*value8 = cpu->c;
+		*out = cpu->c;
 		return true;
 	}
 	if (strcasecmp(name, "d") == 0) {
-		*value8 = cpu->d;
+		*out = cpu->d;
 		return true;
 	}
 	if (strcasecmp(name, "e") == 0) {
-		*value8 = cpu->e;
+		*out = cpu->e;
 		return true;
 	}
 	if (strcasecmp(name, "a") == 0) {
-		*value8 = cpu->a;
+		*out = cpu->a;
 		return true;
 	}
 	if (strcasecmp(name, "f") == 0) {
-		*value8 = cpu->f.packed;
+		*out = cpu->f.packed;
 		return true;
 	}
 	if (strcasecmp(name, "h") == 0) {
-		*value8 = cpu->h;
+		*out = cpu->h;
 		return true;
 	}
 	if (strcasecmp(name, "l") == 0) {
-		*value8 = cpu->l;
+		*out = cpu->l;
 		return true;
 	}
 	if (strcasecmp(name, "bc") == 0) {
-		*value16 = cpu->bc;
+		*out = cpu->bc;
 		return true;
 	}
 	if (strcasecmp(name, "de") == 0) {
-		*value16 = cpu->de;
+		*out = cpu->de;
 		return true;
 	}
 	if (strcasecmp(name, "hl") == 0) {
-		*value16 = cpu->hl;
+		*out = cpu->hl;
 		return true;
 	}
 	if (strcasecmp(name, "af") == 0) {
-		*value16 = cpu->af;
+		*out = cpu->af;
 		return true;
 	}
 	if (strcasecmp(name, "pc") == 0) {
-		*value16 = cpu->pc;
+		*out = cpu->pc;
 		return true;
 	}
 	if (strcasecmp(name, "sp") == 0) {
-		*value16 = cpu->sp;
+		*out = cpu->sp;
 		return true;
 	}
 	return false;
 }
 
-static bool _GBCoreWriteRegister(struct mCore* core, const char* name, const void* in) {
+static bool _GBCoreWriteRegister(struct mCore* core, const char* name, int32_t in) {
 	struct SM83Core* cpu = core->cpu;
-	uint32_t value = *(uint32_t*) in;
 
 	if (strcmp(name, "b") == 0) {
-		cpu->b = value;
+		cpu->b = in & 0xFF;
 		return true;
 	}
 	if (strcmp(name, "c") == 0) {
-		cpu->c = value;
+		cpu->c = in & 0xFF;
 		return true;
 	}
 	if (strcmp(name, "d") == 0) {
-		cpu->d = value;
+		cpu->d = in & 0xFF;
 		return true;
 	}
 	if (strcmp(name, "e") == 0) {
-		cpu->e = value;
+		cpu->e = in & 0xFF;
 		return true;
 	}
 	if (strcmp(name, "h") == 0) {
-		cpu->h = value;
+		cpu->h = in & 0xFF;
 		return true;
 	}
 	if (strcmp(name, "l") == 0) {
-		cpu->l = value;
+		cpu->l = in & 0xFF;
 		return true;
 	}
 	if (strcmp(name, "a") == 0) {
-		cpu->a = value;
+		cpu->a = in & 0xFF;
 		return true;
 	}
 	if (strcmp(name, "f") == 0) {
-		cpu->f.packed = value & 0xF0;
+		cpu->f.packed = in & 0xF0;
 		return true;
 	}
 	if (strcmp(name, "bc") == 0) {
-		cpu->bc = value;
+		cpu->bc = in & 0xFFFF;
 		return true;
 	}
 	if (strcmp(name, "de") == 0) {
-		cpu->de = value;
+		cpu->de = in & 0xFFFF;
 		return true;
 	}
 	if (strcmp(name, "hl") == 0) {
-		cpu->hl = value;
+		cpu->hl = in & 0xFFFF;
 		return true;
 	}
 	if (strcmp(name, "af") == 0) {
-		cpu->af = value;
+		cpu->af = in & 0xFFFF;
 		cpu->f.packed &= 0xF0;
 		return true;
 	}
 	if (strcmp(name, "pc") == 0) {
-		cpu->pc = value;
+		cpu->pc = in & 0xFFFF;
 		cpu->memory.setActiveRegion(cpu, cpu->pc);
 		return true;
 	}
 	if (strcmp(name, "sp") == 0) {
-		cpu->sp = value;
+		cpu->sp = in & 0xFFFF;
 		return true;
 	}
 	return false;
 }
 
-#ifdef USE_DEBUGGERS
+#ifdef ENABLE_DEBUGGERS
 static bool _GBCoreSupportsDebuggerType(struct mCore* core, enum mDebuggerType type) {
 	UNUSED(core);
 	switch (type) {
@@ -1032,6 +1145,9 @@ static struct CLIDebuggerSystem* _GBCoreCliDebuggerSystem(struct mCore* core) {
 
 static void _GBCoreAttachDebugger(struct mCore* core, struct mDebugger* debugger) {
 	struct SM83Core* cpu = core->cpu;
+	if (core->debugger == debugger) {
+		return;
+	}
 	if (core->debugger) {
 		SM83HotplugDetach(cpu, CPU_COMPONENT_DEBUGGER);
 	}
@@ -1053,7 +1169,7 @@ static void _GBCoreLoadSymbols(struct mCore* core, struct VFile* vf) {
 	if (!core->symbolTable) {
 		core->symbolTable = mDebuggerSymbolTableCreate();
 	}
-#if !defined(MINIMAL_CORE) || MINIMAL_CORE < 2
+#if defined(ENABLE_VFS) && defined(ENABLE_DIRECTORIES)
 	if (!vf && core->dirs.base) {
 		vf = mDirectorySetOpenSuffix(&core->dirs, core->dirs.base, ".sym", O_RDONLY);
 	}
@@ -1214,12 +1330,12 @@ static void _GBCoreStartVideoLog(struct mCore* core, struct mVideoLogContext* co
 	gbcore->logContext = context;
 
 	int channelId = mVideoLoggerAddChannel(context);
-	gbcore->proxyRenderer.logger = malloc(sizeof(struct mVideoLogger));
-	mVideoLoggerRendererCreate(gbcore->proxyRenderer.logger, false);
-	mVideoLoggerAttachChannel(gbcore->proxyRenderer.logger, context, channelId);
-	gbcore->proxyRenderer.logger->block = false;
+	struct mVideoLogger* logger = malloc(sizeof(*logger));
+	mVideoLoggerRendererCreate(logger, false);
+	mVideoLoggerAttachChannel(logger, context, channelId);
+	logger->block = false;
 
-	GBVideoProxyRendererCreate(&gbcore->proxyRenderer, &gbcore->renderer.d);
+	GBVideoProxyRendererCreate(&gbcore->proxyRenderer, &gbcore->renderer.d, logger);
 	GBVideoProxyRendererShim(&gb->video, &gbcore->proxyRenderer);
 }
 
@@ -1249,16 +1365,22 @@ struct mCore* GBCoreCreate(void) {
 	core->setSync = _GBCoreSetSync;
 	core->loadConfig = _GBCoreLoadConfig;
 	core->reloadConfigOption = _GBCoreReloadConfigOption;
-	core->desiredVideoDimensions = _GBCoreDesiredVideoDimensions;
+	core->setOverride = _GBCoreSetOverride;
+	core->baseVideoSize = _GBCoreBaseVideoSize;
+	core->currentVideoSize = _GBCoreCurrentVideoSize;
+	core->videoScale = _GBCoreVideoScale;
+	core->screenRegions = _GBCoreScreenRegions;
 	core->setVideoBuffer = _GBCoreSetVideoBuffer;
 	core->setVideoGLTex = _GBCoreSetVideoGLTex;
 	core->getPixels = _GBCoreGetPixels;
 	core->putPixels = _GBCorePutPixels;
-	core->getAudioChannel = _GBCoreGetAudioChannel;
+	core->audioSampleRate = _GBCoreAudioSampleRate;
+	core->getAudioBuffer = _GBCoreGetAudioBuffer;
 	core->setAudioBufferSize = _GBCoreSetAudioBufferSize;
 	core->getAudioBufferSize = _GBCoreGetAudioBufferSize;
 	core->setAVStream = _GBCoreSetAVStream;
 	core->addCoreCallbacks = _GBCoreAddCoreCallbacks;
+	core->removeCoreCallbacks = _GBCoreRemoveCoreCallbacks;
 	core->clearCoreCallbacks = _GBCoreClearCoreCallbacks;
 	core->isROM = GBIsROM;
 	core->loadROM = _GBCoreLoadROM;
@@ -1276,6 +1398,8 @@ struct mCore* GBCoreCreate(void) {
 	core->stateSize = _GBCoreStateSize;
 	core->loadState = _GBCoreLoadState;
 	core->saveState = _GBCoreSaveState;
+	core->loadExtraState = _GBCoreLoadExtraState;
+	core->saveExtraState = _GBCoreSaveExtraState;
 	core->setKeys = _GBCoreSetKeys;
 	core->addKeys = _GBCoreAddKeys;
 	core->clearKeys = _GBCoreClearKeys;
@@ -1283,9 +1407,10 @@ struct mCore* GBCoreCreate(void) {
 	core->frameCounter = _GBCoreFrameCounter;
 	core->frameCycles = _GBCoreFrameCycles;
 	core->frequency = _GBCoreFrequency;
-	core->getGameTitle = _GBCoreGetGameTitle;
-	core->getGameCode = _GBCoreGetGameCode;
+	core->timingFrequency = _GBCoreTimingFrequency;
+	core->getGameInfo = _GBCoreGetGameInfo;
 	core->setPeripheral = _GBCoreSetPeripheral;
+	core->getPeripheral = _GBCoreGetPeripheral;
 	core->busRead8 = _GBCoreBusRead8;
 	core->busRead16 = _GBCoreBusRead16;
 	core->busRead32 = _GBCoreBusRead32;
@@ -1303,7 +1428,7 @@ struct mCore* GBCoreCreate(void) {
 	core->listRegisters = _GBCoreListRegisters;
 	core->readRegister = _GBCoreReadRegister;
 	core->writeRegister = _GBCoreWriteRegister;
-#ifdef USE_DEBUGGERS
+#ifdef ENABLE_DEBUGGERS
 	core->supportsDebuggerType = _GBCoreSupportsDebuggerType;
 	core->debuggerPlatform = _GBCoreDebuggerPlatform;
 	core->cliDebuggerSystem = _GBCoreCliDebuggerSystem;
@@ -1337,7 +1462,7 @@ static void _GBVLPStartFrameCallback(void *context) {
 		GBVideoProxyRendererUnshim(&gb->video, &gbcore->proxyRenderer);
 		mVideoLogContextRewind(gbcore->logContext, core);
 		GBVideoProxyRendererShim(&gb->video, &gbcore->proxyRenderer);
-		gb->earlyExit = true;
+		GBInterrupt(gb);
 	}
 }
 
@@ -1346,9 +1471,9 @@ static bool _GBVLPInit(struct mCore* core) {
 	if (!_GBCoreInit(core)) {
 		return false;
 	}
-	gbcore->proxyRenderer.logger = malloc(sizeof(struct mVideoLogger));
-	mVideoLoggerRendererCreate(gbcore->proxyRenderer.logger, true);
-	GBVideoProxyRendererCreate(&gbcore->proxyRenderer, NULL);
+	struct mVideoLogger* logger = malloc(sizeof(*logger));
+	mVideoLoggerRendererCreate(logger, true);
+	GBVideoProxyRendererCreate(&gbcore->proxyRenderer, NULL, logger);
 	memset(&gbcore->logCallbacks, 0, sizeof(gbcore->logCallbacks));
 	gbcore->logCallbacks.videoFrameStarted = _GBVLPStartFrameCallback;
 	gbcore->logCallbacks.context = core;
@@ -1388,12 +1513,11 @@ static void _GBVLPReset(struct mCore* core) {
 static bool _GBVLPLoadROM(struct mCore* core, struct VFile* vf) {
 	struct GBCore* gbcore = (struct GBCore*) core;
 	gbcore->logContext = mVideoLogContextCreate(NULL);
-	if (!mVideoLogContextLoad(gbcore->logContext, vf)) {
+	if (!mVideoLogContextLoad(gbcore->logContext, vf) || !mVideoLoggerAttachChannel(gbcore->proxyRenderer.logger, gbcore->logContext, 0)) {
 		mVideoLogContextDestroy(core, gbcore->logContext, false);
 		gbcore->logContext = NULL;
 		return false;
 	}
-	mVideoLoggerAttachChannel(gbcore->proxyRenderer.logger, gbcore->logContext, 0);
 	return true;
 }
 
@@ -1401,13 +1525,15 @@ static bool _GBVLPLoadState(struct mCore* core, const void* buffer) {
 	struct GB* gb = (struct GB*) core->board;
 	const struct GBSerializedState* state = buffer;
 
-	gb->timing.root = NULL;
 	gb->model = state->model;
 
 	gb->cpu->pc = GB_BASE_HRAM;
 	gb->cpu->memory.setActiveRegion(gb->cpu, gb->cpu->pc);
 
+	mTimingClear(&gb->timing);
 	GBVideoReset(&gb->video);
+	mTimingClear(&gb->timing);
+
 	GBVideoDeserialize(&gb->video, state);
 	GBIODeserialize(gb, state);
 	GBAudioReset(&gb->audio);

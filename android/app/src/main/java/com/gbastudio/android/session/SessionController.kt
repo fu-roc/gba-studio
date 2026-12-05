@@ -2,6 +2,7 @@ package com.gbastudio.android.session
 
 import android.view.Surface
 import com.gbastudio.android.data.SaveStore
+import com.gbastudio.android.data.SaveSyncClient
 import com.gbastudio.android.data.SavestateContainer
 import com.gbastudio.android.data.SavestateInfo
 import com.gbastudio.android.data.StoragePaths
@@ -20,6 +21,7 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import java.io.File
 
 enum class SessionState { IDLE, OPENING, RUNNING, PAUSED, CLOSING, FAILED }
@@ -90,10 +92,13 @@ class SessionController(
     private var runRequested = false
     private var foreground = true
     private var audioFocused = true
+    private var fastForwardVolume = 0.5f
+    private var muteHighSpeed = true
 
     private var inputTouch = 0
     private var inputGamepad = 0
     private var lastSentMask = -1
+    private val inputLock = Any()
 
     private var writebackJob: Job? = null
 
@@ -137,7 +142,7 @@ class SessionController(
 
             handle = newHandle
             saveStore = store
-            val corePlatform = if (result[1] == 1) "GBA" else "GB"
+            val corePlatform = if (result[1] == 1) "GBA" else if (platform == "GBC") "GBC" else "GB"
             _uiState.value = _uiState.value.copy(
                 state = SessionState.PAUSED,
                 platform = corePlatform,
@@ -149,7 +154,8 @@ class SessionController(
             NativeBridge.nativeSetInput(handle, 0)
             NativeBridge.nativeSetSpeed(handle, _uiState.value.speed)
             NativeBridge.nativeSetMuted(handle, _uiState.value.muted)
-            startWritebackLoop(sha)
+            NativeBridge.nativeSetFastForwardAudio(handle, fastForwardVolume, muteHighSpeed)
+            startWritebackLoop()
             // Compose may have produced the Surface before the ROM finished
             // opening; attach it now that there is a core to render into.
             val pending = pendingSurface
@@ -164,13 +170,31 @@ class SessionController(
         commandMutex.withLock { closeLocked() }
     }
 
-    private fun closeLocked() {
-        writebackJob?.cancel()
-        writebackJob = null
+    suspend fun closeForPlayer(): Boolean =
+        commandMutex.withLock { closeLocked(requireWriteback = true) }
+
+    fun closeIfCurrent(sha: String) {
+        val expected = sessionId
+        scope.launch {
+            commandMutex.withLock {
+                if (sessionId == expected && romSha == sha) closeLocked()
+            }
+        }
+    }
+
+    private suspend fun closeLocked(requireWriteback: Boolean = false): Boolean {
         if (handle != 0L) {
+            _uiState.value = _uiState.value.copy(state = SessionState.CLOSING)
+            clearInputLocked()
             // Flush before teardown so a crash right after this point still
             // leaves the player's progress on disk.
-            persistBatteryLocked(force = true)
+            NativeBridge.nativePauseAudio(handle)
+            NativeBridge.nativeStop(handle)
+            if (!persistBatteryLocked() && requireWriteback) {
+                runRequested = false
+                _uiState.value = _uiState.value.copy(state = SessionState.PAUSED)
+                return false
+            }
             if (attachedSurface != null) {
                 surfaceGeneration++
                 NativeBridge.nativeDetachSurface(handle, surfaceGeneration)
@@ -183,10 +207,14 @@ class SessionController(
             NativeBridge.nativeDestroy(handle)
             handle = 0L
         }
+        writebackJob?.cancel()
+        writebackJob = null
         runRequested = false
+        saveStore = null
         romSha = null
         pendingSurface = null
         _uiState.value = SessionUiState()
+        return true
     }
 
     // ---------------------------------------------------------------- surface
@@ -243,6 +271,7 @@ class SessionController(
         commandMutex.withLock {
             runRequested = enabled
             applyRunStateLocked()
+            if (!enabled) persistBatteryLocked()
         }
     }
 
@@ -250,6 +279,7 @@ class SessionController(
         commandMutex.withLock {
             foreground = value
             applyRunStateLocked()
+            if (!value) persistBatteryLocked()
         }
     }
 
@@ -266,7 +296,7 @@ class SessionController(
      */
     private fun applyRunStateLocked() {
         if (handle == 0L) return
-        val shouldRun = runRequested && surfaceReady && foreground && audioFocused
+        val shouldRun = runRequested && surfaceReady && foreground && (audioFocused || _uiState.value.muted)
         if (shouldRun) {
             NativeBridge.nativeStart(handle)
             NativeBridge.nativeResumeAudio(handle)
@@ -274,10 +304,10 @@ class SessionController(
         } else {
             NativeBridge.nativePauseAudio(handle)
             NativeBridge.nativeStop(handle)
-            clearInputLocked()
             if (_uiState.value.state != SessionState.OPENING && _uiState.value.state != SessionState.FAILED) {
                 _uiState.value = _uiState.value.copy(state = SessionState.PAUSED)
             }
+            clearInputLocked()
         }
     }
 
@@ -294,6 +324,15 @@ class SessionController(
             if (handle == 0L) return@withLock
             NativeBridge.nativeSetMuted(handle, muted)
             _uiState.value = _uiState.value.copy(muted = muted)
+            applyRunStateLocked()
+        }
+    }
+
+    suspend fun setFastForwardAudio(volume: Float, muteAtHighSpeed: Boolean) {
+        commandMutex.withLock {
+            fastForwardVolume = volume.coerceIn(0f, 1f)
+            muteHighSpeed = muteAtHighSpeed
+            if (handle != 0L) NativeBridge.nativeSetFastForwardAudio(handle, fastForwardVolume, muteHighSpeed)
         }
     }
 
@@ -303,30 +342,34 @@ class SessionController(
      * Merges one input source by bit. Releasing a button on one source keeps it
      * held while another source still reports it.
      */
-    fun setTouchMask(mask: Int) {
-        inputTouch = InputMask.normalize(mask)
+    fun setTouchMask(mask: Int) = synchronized(inputLock) {
+        inputTouch = mask
         dispatchInput()
     }
 
-    fun setGamepadMask(mask: Int) {
-        inputGamepad = InputMask.normalize(mask)
+    fun setGamepadMask(mask: Int) = synchronized(inputLock) {
+        inputGamepad = mask
         dispatchInput()
     }
 
     private fun dispatchInput() {
+        val h = handle
+        if (h == 0L || _uiState.value.state != SessionState.RUNNING) {
+            inputTouch = 0
+            inputGamepad = 0
+            return
+        }
         val merged = InputMask.normalize(inputTouch or inputGamepad)
         if (merged == lastSentMask) return
         lastSentMask = merged
-        val h = handle
-        if (h == 0L) return
-        scope.launch { NativeBridge.nativeSetInput(h, merged) }
+        NativeBridge.nativeSetInput(h, merged)
     }
 
     suspend fun clearInput() {
         commandMutex.withLock { clearInputLocked() }
     }
 
-    private fun clearInputLocked() {
+    private fun clearInputLocked() = synchronized(inputLock) {
         inputTouch = 0
         inputGamepad = 0
         lastSentMask = 0
@@ -335,29 +378,30 @@ class SessionController(
 
     // ------------------------------------------------------------------ saves
 
-    private fun startWritebackLoop(sha: String) {
+    private fun startWritebackLoop() {
         writebackJob?.cancel()
         writebackJob = scope.launch {
             while (isActive) {
                 delay(10_000)
-                commandMutex.withLock { persistBatteryLocked(force = false) }
+                commandMutex.withLock { persistBatteryLocked() }
             }
         }
     }
 
-    private fun persistBatteryLocked(force: Boolean) {
+    private suspend fun persistBatteryLocked(): Boolean {
         val h = handle
-        val store = saveStore ?: return
-        val sha = romSha ?: return
-        if (h == 0L) return
-        if (!force && !NativeBridge.nativeBatteryDirty(h)) return
-        val bytes = NativeBridge.nativeSnapshotBattery(h) ?: return
-        if (bytes.isEmpty()) return
-        if (store.writeBattery(bytes)) {
+        val store = saveStore ?: return true
+        val sha = romSha ?: return true
+        if (h == 0L) return true
+        val bytes = NativeBridge.nativeSnapshotBattery(h) ?: return true
+        if (bytes.isEmpty()) return true
+        if (withContext(Dispatchers.IO) { store.writeBattery(bytes) }) {
             _events.tryEmit(SessionEvent.BatteryWritten(sha, System.currentTimeMillis()))
             _uiState.value = _uiState.value.copy(batterySavedAt = System.currentTimeMillis())
+            return true
         } else {
             _events.tryEmit(SessionEvent.BatteryFailed(sha, "write_failed"))
+            return false
         }
     }
 
@@ -382,25 +426,69 @@ class SessionController(
         val ok = NativeBridge.nativeRestoreState(h, payload)
         if (ok) {
             _events.tryEmit(SessionEvent.StateLoaded(sha, slot))
-            // The restored frame must not be followed by stale audio.
-            NativeBridge.nativeResumeAudio(h)
         }
         ok
     }
 
     suspend fun stateInfo(slot: Int): SavestateInfo? = saveStore?.stateInfo(slot)
 
-    suspend fun exportBattery(): ByteArray? = commandMutex.withLock {
-        val h = handle
-        if (h == 0L) return@withLock saveStore?.readBattery()
-        NativeBridge.nativeSnapshotBattery(h)?.takeIf { it.isNotEmpty() }
-            ?: saveStore?.readBattery()
+    suspend fun stateForSync(sha: String, slot: Int): ByteArray? = commandMutex.withLock {
+        if (romSha != sha || _uiState.value.platform != "GBA" || slot !in 1..8) return@withLock null
+        withContext(Dispatchers.IO) { saveStore?.readState(slot) }
     }
 
-    /** Imports a battery file for a game that has no running session. */
-    suspend fun importBatteryFor(sha: String, bytes: ByteArray): Boolean {
-        storage.ensureDirectories()
-        return SaveStore(storage, sha).writeBattery(bytes)
+    suspend fun installSyncedState(sha: String, slot: Int, payload: ByteArray, expected: ByteArray?): Boolean =
+        commandMutex.withLock {
+            val store = saveStore ?: return@withLock false
+            if (romSha != sha || _uiState.value.platform != "GBA" || slot !in 1..8 ||
+                !SaveSyncClient.isPortableState(payload)
+            ) return@withLock false
+            withContext(Dispatchers.IO) {
+                val current = store.readState(slot)
+                if (current?.contentEquals(payload) == true) return@withContext true
+                if (expected == null && current != null || expected != null && current?.contentEquals(expected) != true) {
+                    return@withContext false
+                }
+                val probe = NativeBridge.nativeCreate()
+                try {
+                    val opened = NativeBridge.nativeOpen(probe, storage.romFile(sha).absolutePath, null)
+                    if (opened.getOrNull(0) != 1 || !NativeBridge.nativeRestoreState(probe, payload)) {
+                        return@withContext false
+                    }
+                } finally {
+                    NativeBridge.nativeDestroy(probe)
+                }
+                store.replaceSyncedState(slot, payload)
+            }
+        }
+
+    suspend fun readBatteryFor(sha: String): ByteArray? = commandMutex.withLock {
+        if (handle != 0L || !storage.romFile(sha).isFile) return@withLock null
+        SaveStore(storage, sha).readBattery()
+    }
+
+    suspend fun importBatteryFor(
+        sha: String,
+        bytes: ByteArray,
+        allowReplace: (ByteArray?) -> Boolean = { true },
+    ): Boolean = commandMutex.withLock {
+        if (handle != 0L || bytes.size !in SaveStore.gbaBatterySizes) return@withLock false
+        val rom = storage.romFile(sha)
+        if (!rom.isFile) return@withLock false
+        val store = SaveStore(storage, sha)
+        val current = store.readBattery()
+        if (!allowReplace(current)) return@withLock false
+        if (current?.contentEquals(bytes) == true) return@withLock true
+        val probe = NativeBridge.nativeCreate()
+        try {
+            val result = NativeBridge.nativeOpen(probe, rom.absolutePath, bytes)
+            if (result.getOrNull(0) != 1 || result.getOrNull(1) != 1) return@withLock false
+            val snapshot = NativeBridge.nativeSnapshotBattery(probe)
+            if (snapshot != null && !snapshot.contentEquals(bytes)) return@withLock false
+        } finally {
+            NativeBridge.nativeDestroy(probe)
+        }
+        store.writeBattery(bytes)
     }
 
     fun shutdown() {
@@ -412,14 +500,4 @@ class SessionController(
         }
     }
 
-    companion object {
-        /** Removes every file the app owns for one game. */
-        fun deleteGameFiles(sha: String, storage: StoragePaths) {
-            storage.romFile(sha).delete()
-            storage.saveDir(sha).deleteRecursively()
-        }
-
-        fun romExists(sha: String, storage: StoragePaths): Boolean =
-            storage.romFile(sha).exists()
-    }
 }

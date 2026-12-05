@@ -10,7 +10,7 @@
 #include <mgba/feature/commandline.h>
 #include <mgba/feature/video-logger.h>
 
-#include <mgba-util/png-io.h>
+#include <mgba-util/image/png-io.h>
 #include <mgba-util/string.h>
 #include <mgba-util/table.h>
 #include <mgba-util/threading.h>
@@ -314,11 +314,26 @@ static void usageCInema(const char* arg0) {
 	puts("  --version                  Print version and exit");
 }
 
-static bool determineBase(int argc, char* const* argv) {
-	// TODO: Better dynamic detection
+static bool determineBase(const char* arg0) {
 	separatePath(__FILE__, base, NULL, NULL);
 	strncat(base, PATH_SEP ".." PATH_SEP ".." PATH_SEP ".." PATH_SEP "cinema", sizeof(base) - strlen(base) - 1);
-	return true;
+	if (access(base, R_OK | X_OK) == 0) {
+		return true;
+	}
+
+	char buffer[2][PATH_MAX];
+	getcwd(buffer[0], sizeof(buffer[0]));
+	makeAbsolute(arg0, buffer[0], buffer[1]);
+	separatePath(buffer[1], buffer[0], NULL, NULL);
+	while (true) {
+		snprintf(base, sizeof(base), "%s" PATH_SEP "cinema", buffer[0]);
+		if (access(base, R_OK | X_OK) == 0) {
+			return true;
+		}
+		if (!upDirectory(buffer[0])) {
+			return false;
+		}
+	}
 }
 
 static bool collectTests(struct CInemaTestList* tests, const char* path) {
@@ -684,7 +699,7 @@ static void _cinemaDimensionsChanged(struct mAVStream* stream, unsigned width, u
 	}
 }
 
-static void _cinemaVideoFrame(struct mAVStream* stream, const color_t* pixels, size_t stride) {
+static void _cinemaVideoFrame(struct mAVStream* stream, const mColor* pixels, size_t stride) {
 	struct CInemaStream* cistream = (struct CInemaStream*) stream;
 	cistream->image->stride = stride;
 	size_t bufferSize = cistream->image->stride * cistream->image->height * BYTES_PER_PIXEL;
@@ -731,8 +746,8 @@ static struct VDir* _makeOutDir(const char* testName) {
 
 static void _writeImage(struct VFile* vf, const struct CInemaImage* image) {
 	png_structp png = PNGWriteOpen(vf);
-	png_infop info = PNGWriteHeader(png, image->width, image->height);
-	if (!PNGWritePixels(png, image->width, image->height, image->stride, image->data)) {
+	png_infop info = PNGWriteHeader(png, image->width, image->height, mCOLOR_NATIVE);
+	if (!PNGWritePixels(png, image->width, image->height, image->stride, image->data, mCOLOR_NATIVE)) {
 		CIerr(0, "Could not write output image\n");
 	}
 	PNGWriteClose(png, info);
@@ -1032,7 +1047,7 @@ void CInemaTestRun(struct CInemaTest* test) {
 		return;
 	}
 	struct CInemaImage image;
-	core->desiredVideoDimensions(core, &image.width, &image.height);
+	core->baseVideoSize(core, &image.width, &image.height);
 	ssize_t bufferSize = image.width * image.height * BYTES_PER_PIXEL;
 	image.data = malloc(bufferSize);
 	image.stride = image.width;
@@ -1075,7 +1090,7 @@ void CInemaTestRun(struct CInemaTest* test) {
 	for (frame = 0; frame < skip; ++frame) {
 		core->runFrame(core);
 	}
-	core->desiredVideoDimensions(core, &image.width, &image.height);
+	core->currentVideoSize(core, &image.width, &image.height);
 
 #ifdef USE_FFMPEG
 	struct FFmpegDecoder decoder;
@@ -1139,7 +1154,7 @@ void CInemaTestRun(struct CInemaTest* test) {
 			break;
 		}
 		CIlog(3, "Test frame: %u\n", frameCounter);
-		core->desiredVideoDimensions(core, &image.width, &image.height);
+		core->currentVideoSize(core, &image.width, &image.height);
 		uint8_t* diff = NULL;
 		struct CInemaImage expected = {
 			.data = NULL,
@@ -1177,7 +1192,7 @@ void CInemaTestRun(struct CInemaTest* test) {
 		if (test->status == CI_ERROR) {
 			break;
 		}
-		bool failed = false;
+		bool failed = true;
 		if (baselineFound) {
 			int max = 0;
 			failed = !_compareImages(test, &image, &expected, &max, diffs ? &diff : NULL);
@@ -1434,15 +1449,14 @@ int main(int argc, char** argv) {
 		usageCInema(argv[0]);
 		goto cleanup;
 	}
-
-	argc -= optind;
-	argv += optind;
-
-	if (!base[0] && !determineBase(argc, argv)) {
+	if (!base[0] && !determineBase(argv[0])) {
 		CIlog(0, "Could not determine CInema test base. Please specify manually.");
 		status = 1;
 		goto cleanup;
 	}
+
+	argc -= optind;
+	argv += optind;
 #ifndef _WIN32
 	char* rbase = realpath(base, NULL);
 	if (rbase) {

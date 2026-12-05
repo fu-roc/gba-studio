@@ -14,10 +14,10 @@ set(THIRD_PARTY "${CMAKE_CURRENT_SOURCE_DIR}/../../../../third_party")
 # ---------------------------------------------------------------------------
 # mGBA core
 # ---------------------------------------------------------------------------
-# COLOR_16_BIT/COLOR_5_6_5 make color_t a uint16_t RGB565 pixel, which is what
+# COLOR_16_BIT/COLOR_5_6_5 make mColor a uint16_t RGB565 pixel, which is what
 # the GLES2 renderer uploads directly. They must be set as CMake variables (so
 # flags.h picks them up) *and* consistently for every translation unit, since
-# color_t changes size and would otherwise mismatch across the ABI boundary.
+# mColor changes size and would otherwise mismatch across the ABI boundary.
 set(COLOR_16_BIT ON CACHE BOOL "" FORCE)
 set(COLOR_5_6_5 ON CACHE BOOL "" FORCE)
 
@@ -71,6 +71,10 @@ target_link_libraries(gbastudio
     log
     EGL
     GLESv2)
+
+# mGBA applies these privately. The facade uses mCore directly, whose
+# structure includes a directory set only when both VFS flags are defined.
+target_compile_definitions(gbastudio PRIVATE ENABLE_VFS ENABLE_DIRECTORIES)
 
 target_compile_options(gbastudio PRIVATE -Wall -Wextra -Wno-unused-parameter)
 # 16 KB page devices require every PT_LOAD segment to be 16 KB-aligned.

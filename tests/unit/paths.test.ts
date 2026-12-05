@@ -1,17 +1,7 @@
-import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-
-// 模拟 electron 的 app
-const mockUserData = path.join('C:', 'mock', 'userData');
-const mockExe = path.join('C:', 'mock', 'app', 'electron.exe');
-vi.mock('electron', () => ({
-  app: {
-    getPath: (name: string) => name === 'exe' ? mockExe : mockUserData,
-    isPackaged: false,
-  },
-}));
 
 import { PathService, isValidSlot, isAsciiPath, normalizeRomPath } from '../../src/main/paths';
 
@@ -21,14 +11,13 @@ describe('PathService', () => {
 
   beforeEach(async () => {
     tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'gba-studio-paths-'));
-    service = new PathService({ stagingRoot: tmpDir });
+    service = new PathService(path.join(tmpDir, 'userData'), { stagingRoot: tmpDir });
   });
 
   afterEach(async () => { await fs.rm(tmpDir, { recursive: true, force: true }); });
 
-  it('安装模式使用用户数据目录', () => {
-    expect(service.portable).toBe(false);
-    expect(service.dataDir).toBe(mockUserData);
+  it('使用指定的用户数据目录', () => {
+    expect(service.dataDir).toBe(path.join(tmpDir, 'userData'));
   });
 
   it('即时存档按游戏分目录，路径是纯 ASCII', () => {
@@ -98,7 +87,7 @@ describe('writeViaStaging', () => {
 
   beforeEach(async () => {
     tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'gba-studio-stage-'));
-    service = new PathService({ stagingRoot: path.join(tmpDir, 'staging') });
+    service = new PathService(path.join(tmpDir, 'userData'), { stagingRoot: path.join(tmpDir, 'staging') });
   });
   afterEach(async () => { await fs.rm(tmpDir, { recursive: true, force: true }); });
 

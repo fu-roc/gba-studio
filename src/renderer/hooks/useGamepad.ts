@@ -1,13 +1,12 @@
 import { useEffect, useRef } from 'react';
-import type { ToolApi } from '../../shared/types';
 import { holdButton, releaseButton, releaseSource } from './useInput';
 
 /** 标准 Gamepad API → GBA 按键映射 */
 const BUTTON_MAP: Record<number, string> = {
   0: 'A',      // A / Cross
   1: 'B',      // B / Circle
-  2: 'SELECT', // Back / Share
-  3: 'START',  // Start / Options
+  8: 'SELECT', // Back / Share
+  9: 'START',  // Start / Options
   12: 'UP',
   13: 'DOWN',
   14: 'LEFT',
@@ -23,7 +22,7 @@ const AXIS_THRESHOLD = 0.5;
  * 物理手柄轮询。每帧比较按键状态，按下 / 松开走引用计数（见 useInput）。
  * 没有手柄连接时不轮询，等 gamepadconnected 事件再启动。
  */
-export function useGamepad(_api: ToolApi, enabled: boolean): void {
+export function useGamepad(enabled: boolean): void {
   const pressedRef = useRef<Set<string>>(new Set());
   const enabledRef = useRef(enabled);
   enabledRef.current = enabled;
@@ -41,7 +40,7 @@ export function useGamepad(_api: ToolApi, enabled: boolean): void {
       const wasPressed = pressedRef.current;
       const nowPressed = new Set<string>();
       if (enabledRef.current && typeof navigator.getGamepads === 'function') {
-        const pad = Array.from(navigator.getGamepads()).find((p): p is Gamepad => p !== null && p.connected);
+        const pad = Array.from(navigator.getGamepads()).find((p): p is Gamepad => !!p?.connected && p.mapping === 'standard');
         if (pad) {
           for (const [idx, button] of Object.entries(BUTTON_MAP)) {
             if (pad.buttons[Number(idx)]?.pressed) nowPressed.add(button);

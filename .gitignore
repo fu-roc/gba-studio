@@ -30,6 +30,8 @@ Thumbs.db
 
 # 便携模式运行时数据
 data/
+!/android/app/src/main/java/com/gbastudio/android/data/
+!/android/app/src/test/java/com/gbastudio/android/data/
 portable
 
 # 评审 / 调试留下的临时目录

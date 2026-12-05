@@ -22,9 +22,13 @@ struct mCoreSync {
 	bool audioWait;
 	Condition audioRequiredCond;
 	Mutex audioBufferMutex;
+	size_t audioHighWater;
 
 	float fpsTarget;
 };
+
+struct mCoreOptions;
+void mCoreSyncLoadCoreOpts(struct mCoreSync* sync, const struct mCoreOptions* opts);
 
 void mCoreSyncPostFrame(struct mCoreSync* sync);
 void mCoreSyncForceFrame(struct mCoreSync* sync);
@@ -32,8 +36,8 @@ bool mCoreSyncWaitFrameStart(struct mCoreSync* sync);
 void mCoreSyncWaitFrameEnd(struct mCoreSync* sync);
 void mCoreSyncSetVideoSync(struct mCoreSync* sync, bool wait);
 
-struct blip_t;
-bool mCoreSyncProduceAudio(struct mCoreSync* sync, const struct blip_t*, size_t samples);
+struct mAudioBuffer;
+bool mCoreSyncProduceAudio(struct mCoreSync* sync, const struct mAudioBuffer*);
 void mCoreSyncLockAudio(struct mCoreSync* sync);
 void mCoreSyncUnlockAudio(struct mCoreSync* sync);
 void mCoreSyncConsumeAudio(struct mCoreSync* sync);

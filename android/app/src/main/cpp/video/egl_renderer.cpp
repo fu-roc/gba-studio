@@ -7,6 +7,7 @@
 
 #include <chrono>
 #include <cstring>
+#include <memory>
 #include <vector>
 
 #include "core/gba_core.h"
@@ -239,33 +240,47 @@ void EglRenderer::ThreadMain() {
   }
   eglBindAPI(EGL_OPENGL_ES_API);
 
+  std::unique_ptr<ANativeWindow, decltype(&ANativeWindow_release)> window(nullptr, ANativeWindow_release);
+  int windowWidth = 0;
+  int windowHeight = 0;
+  int redrawsRemaining = 0;
   while (running_.load(std::memory_order_acquire)) {
-    ANativeWindow* window = nullptr;
     {
       std::lock_guard<std::mutex> lock(surfaceMutex_);
       if (surfaceDirty_) {
         surfaceDirty_ = false;
         DestroyEglSurface();
-        window = pendingWindow_;
+        window.reset(pendingWindow_);
         pendingWindow_ = nullptr;
         if (window) {
-          if (!CreateEglSurface(window)) DestroyEglSurface();
+          if (!CreateEglSurface(window.get())) DestroyEglSurface();
         }
+        windowWidth = 0;
+        windowHeight = 0;
+        redrawsRemaining = 0;
       }
     }
 
     if (!eglSurface_) {
-      if (window) ANativeWindow_release(window);
       std::this_thread::sleep_for(std::chrono::milliseconds(8));
       continue;
     }
-    if (window) ANativeWindow_release(window);
+    const int currentWidth = ANativeWindow_getWidth(window.get());
+    const int currentHeight = ANativeWindow_getHeight(window.get());
+    if (currentWidth != windowWidth || currentHeight != windowHeight) {
+      windowWidth = currentWidth;
+      windowHeight = currentHeight;
+      // The first swap can acquire the resized EGL buffer. The next draw
+      // paints that buffer even when the game's frame counter is paused.
+      redrawsRemaining = 2;
+    }
 
     unsigned width = 0;
     unsigned height = 0;
     uint64_t sequence = 0;
     if (core_ && core_->CopyLatestFrame(&frameScratch_, &width, &height, &sequence)) {
-      if (sequence != lastSequence_) {
+      if (sequence != lastSequence_ || redrawsRemaining > 0) {
+        if (redrawsRemaining > 0) --redrawsRemaining;
         lastSequence_ = sequence;
         DrawFrame(frameScratch_.data(), width, height);
       } else {

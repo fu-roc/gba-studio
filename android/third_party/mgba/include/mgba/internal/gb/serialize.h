@@ -266,6 +266,10 @@ DECL_BITS(GBSerializedVideoFlags, Mode, 2, 2);
 DECL_BIT(GBSerializedVideoFlags, NotModeEventScheduled, 4);
 DECL_BIT(GBSerializedVideoFlags, NotFrameEventScheduled, 5);
 
+DECL_BITFIELD(GBSerializedMBC6Flags, uint8_t);
+DECL_BIT(GBSerializedMBC6Flags, FlashBank0, 0);
+DECL_BIT(GBSerializedMBC6Flags, FlashBank1, 1);
+
 DECL_BITFIELD(GBSerializedMBC7Flags, uint8_t);
 DECL_BITS(GBSerializedMBC7Flags, Command, 0, 2);
 DECL_BIT(GBSerializedMBC7Flags, Writable, 2);
@@ -273,6 +277,10 @@ DECL_BIT(GBSerializedMBC7Flags, Writable, 2);
 DECL_BITFIELD(GBSerializedSachenFlags, uint8_t);
 DECL_BITS(GBSerializedSachenFlags, Transition, 0, 6);
 DECL_BITS(GBSerializedSachenFlags, Locked, 6, 2);
+
+DECL_BITFIELD(GBSerializedNTOldFlags, uint8_t);
+DECL_BIT(GBSerializedNTOldFlags, Swapped, 0);
+DECL_BIT(GBSerializedNTOldFlags, Rumble, 1);
 
 DECL_BITFIELD(GBSerializedMemoryFlags, uint16_t);
 DECL_BIT(GBSerializedMemoryFlags, SramAccess, 0);
@@ -393,6 +401,11 @@ struct GBSerializedState {
 				uint64_t lastLatch;
 			} rtc;
 			struct {
+				GBSerializedMBC6Flags flags;
+				uint8_t bank1;
+				uint8_t sramBank1;
+			} mbc6;
+			struct {
 				uint8_t state;
 				GBMBC7Field eeprom;
 				uint8_t address;
@@ -407,6 +420,9 @@ struct GBSerializedState {
 				uint8_t bank0;
 			} mmm01;
 			struct {
+				uint8_t registersActive;
+			} pocketCam;
+			struct {
 				uint64_t lastLatch;
 				uint8_t reg;
 			} tama5;
@@ -417,6 +433,19 @@ struct GBSerializedState {
 				uint8_t mode;
 			} huc3;
 			struct {
+				uint8_t bank;
+				uint8_t locked;
+			} m161;
+			struct {
+				GBSerializedNTOldFlags flags;
+				uint8_t baseBank;
+				uint8_t bankCount;
+			} ntOld;
+			struct {
+				uint8_t splitMode;
+				uint8_t bank1;
+			} ntNew;
+			struct {
 				uint8_t dataSwapMode;
 				uint8_t bankSwapMode;
 			} bbd;
@@ -426,6 +455,12 @@ struct GBSerializedState {
 				uint8_t unmaskedBank;
 				uint8_t baseBank;
 			} sachen;
+			struct {
+				uint8_t mode;
+				uint8_t xorValues[4];
+				uint8_t bankNo;
+				uint8_t romBankXor;
+			} sintax;
 			struct {
 				uint8_t reserved[16];
 			} padding;
@@ -462,6 +497,7 @@ struct GBSerializedState {
 
 	union {
 		uint8_t huc3Registers[0x80];
+		uint8_t pocketCamRegisters[0x36];
 		struct {
 			uint8_t registers[4];
 			uint8_t reserved[4];

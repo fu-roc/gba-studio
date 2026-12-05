@@ -1,37 +1,26 @@
-import React, { useEffect, useState } from 'react';
-import { useI18n, type Lang } from '../i18n';
+import { useI18n } from '../i18n';
+import { IconVolume } from './Icons';
 import type { StatusKind } from './Rail';
 
 interface Props {
   message: string;
   status: StatusKind;
-  romCode: string;
   speed: number;
   audioOn: boolean;
-  lang: Lang;
+  visible: boolean;
 }
 
-export function StatusBar({ message, status, romCode, speed, audioOn, lang }: Props) {
+export function StatusBar({ message, status, speed, audioOn, visible }: Props) {
   const { t } = useI18n();
-  const [time, setTime] = useState('');
-  useEffect(() => {
-    const tick = () => setTime(new Date().toLocaleTimeString(lang === 'zh-CN' ? 'zh-CN' : 'en-US', { hour12: false }));
-    tick();
-    const id = window.setInterval(tick, 1000);
-    return () => window.clearInterval(id);
-  }, [lang]);
-
   return (
-    <footer className="statusbar">
-      <div className="sb-left">
+    <footer className="statusbar" hidden={!visible}>
+      <div className="sb-left" role="status">
         <span className={'sb-dot' + (status ? ' ' + status : '')} data-testid="sb-dot" />
         <span className="sb-msg" data-testid="sb-msg">{message}</span>
       </div>
-      <div className="sb-right">
-        <span>{t('status.rom')} <b>{romCode || '—'}</b></span>
+      <div className="sb-right" hidden={status === 'idle'}>
         <span>{t('status.speed')} <b data-testid="sb-speed">{speed}×</b></span>
-        <span>{t('status.audio')} <b>{audioOn ? t('status.on') : t('status.off')}</b></span>
-        <span>{time}</span>
+        {!audioOn && <span><IconVolume size={14} muted />{t('status.off')}</span>}
       </div>
     </footer>
   );

@@ -1,22 +1,18 @@
 # Vendored third-party sources
 
-These are unmodified upstream trees, trimmed to what the Android build actually
-compiles. Nothing here is patched; if a fix is ever needed it goes in
-`app/src/main/cpp`, not in these directories.
+These are upstream sources for the Android native build. The build options are
+in `app/src/main/cpp/CMakeLists.txt`.
 
-## mgba/ — mGBA 0.10.5
+## mgba/ — mGBA 0.11 development revision
 
-- Upstream: https://github.com/mgba-emu/mgba, tag `0.10.5`
+- Upstream: [mGBA commit 134f589](mgba/UPSTREAM.md)
 - Licence: MPL-2.0 (`mgba/LICENSE`)
 - Used for: the GBA/GB/GBC emulation core, built as the static library `mgba`.
 
-Trimmed to: `CMakeLists.txt`, `version.cmake`, `include/`, `src/`, `doc/`,
-`README.md` (CPack requires it) and `src/platform/cmake/` (the `FindFeature` /
-`FindFunction` modules the top-level CMakeLists includes). Frontends
-(`src/platform/qt`, `sdl`, `libretro`, `3ds`, `wii`, `switch`, `psp2`, …),
-`src/third-party/` (zlib, lzma, inih, sqlite) and `res/` are removed. The build
-turns those off with `DISABLE_DEPS`, `DISABLE_FRONTENDS` and `USE_*` flags, so
-none of the removed code is referenced.
+The vendored source includes the library's headers and build files, CMake
+modules, POSIX support, and inih for configuration parsing. Standalone platform
+frontends, release tooling, optional third-party libraries and assets are
+omitted. The Android build disables optional dependencies and frontends.
 
 Built with `COLOR_16_BIT` + `COLOR_5_6_5`, which makes `color_t` a `uint16_t`
 RGB565 pixel — the format the GLES2 renderer uploads directly.

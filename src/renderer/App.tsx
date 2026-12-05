@@ -1,8 +1,9 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { I18nContext, translate, type Lang, type StringKey } from './i18n';
 import { api } from './hooks/useApi';
 import { useEmulator } from './hooks/useEmulator';
 import { useGamepad } from './hooks/useGamepad';
+import { useQuickSave } from './hooks/useQuickSave';
 import { holdButton, releaseButton, releaseSource, resetInputState } from './hooks/useInput';
 import { TitleBar } from './components/TitleBar';
 import { Rail, type PanelId, type StatusKind } from './components/Rail';
@@ -10,6 +11,7 @@ import { Stage } from './components/Stage';
 import { StatusBar } from './components/StatusBar';
 import { Toast, type ToastHandle } from './components/Toast';
 import { Onboarding } from './components/Onboarding';
+import { QuickLoadDialog } from './components/QuickLoadDialog';
 import { GamePanel } from './components/panels/GamePanel';
 import { ControlPanel } from './components/panels/ControlPanel';
 import { SavePanel } from './components/panels/SavePanel';
@@ -17,15 +19,18 @@ import { CheatPanel } from './components/panels/CheatPanel';
 import { DebugPanel } from './components/panels/DebugPanel';
 import { SettingsPanel } from './components/panels/SettingsPanel';
 import { DEFAULT_SETTINGS, type AppSettings } from '../shared/types';
+import { FIXED_SHORTCUTS, isReservedGameKey } from '../shared/shortcuts';
 
 export function App() {
   const [settings, setSettings] = useState<AppSettings | null>(null);
   const [active, setActive] = useState<PanelId>('game');
-  const [version, setVersion] = useState('');
+  const [savesRom, setSavesRom] = useState<string | null>(null);
   // 没有加载游戏时状态栏显示的文案
   const [idleKey, setIdleKey] = useState<StringKey>('status.notLoaded');
   const [loading, setLoading] = useState(false);
+  const pickingGame = useRef(false);
   const [showOnboarding, setShowOnboarding] = useState(false);
+  const dialogOpen = useRef(false);
   const [refreshKey, setRefreshKey] = useState(0);
   /** 当前是不是深色：由主进程给的系统偏好和设置里的主题模式共同决定 */
   const [themeDark, setThemeDark] = useState(true);
@@ -58,15 +63,17 @@ export function App() {
     const text = translate(key, lang);
     toastRef.current?.show(detail ? `${text} · ${detail}` : text);
   }, [lang]);
+  const quick = useQuickSave(emu.romInfo, toast);
+  dialogOpen.current = showOnboarding || quick.confirming;
 
   // 只注册一次的事件监听和快捷键，要调用最新的状态和回调，统一从这里取
   const latest = useRef({
-    emu, toast,
+    emu, toast, quick, loadHint: t('game.loadHint'),
     keyMap: settings?.keyMap ?? DEFAULT_SETTINGS.keyMap,
     boostSpeed: settings?.boostSpeed ?? DEFAULT_SETTINGS.boostSpeed,
   });
   latest.current = {
-    emu, toast,
+    emu, toast, quick, loadHint: t('game.loadHint'),
     keyMap: settings?.keyMap ?? DEFAULT_SETTINGS.keyMap,
     boostSpeed: settings?.boostSpeed ?? DEFAULT_SETTINGS.boostSpeed,
   };
@@ -111,20 +118,38 @@ export function App() {
   }, []);
 
   const browse = useCallback(async () => {
-    const result = await api.openRom();
-    if (result && !result.ok) latest.current.toast('status.loadFail', result.error);
+    if (pickingGame.current || dialogOpen.current) return;
+    pickingGame.current = true;
+    setLoading(true);
+    try {
+      const result = await api.openRom();
+      if (result && !result.ok) throw new Error(result.error);
+    } catch {
+      loadFailedRef.current = true;
+      setIdleKey('status.loadFail');
+      latest.current.toast('status.loadFail', latest.current.loadHint);
+    } finally {
+      pickingGame.current = false;
+      setLoading(false);
+    }
   }, []);
 
   const openRomPath = useCallback(async (romPath: string) => {
+    setSavesRom(null);
+    if (latest.current.emu.romInfo?.romPath === romPath) {
+      setActive('play');
+      return;
+    }
     setLoading(true);
-    const result = await latest.current.emu.openPath(romPath);
-    setLoading(false);
-    if (!result || !result.ok) {
-      // 打开新 ROM 失败：会话可能已经被关掉（emu-closed 与本次返回值谁先到不确定），
-      // 记下失败标志，状态栏文案在两种到达顺序下都显示「加载失败」
+    try {
+      const result = await latest.current.emu.openPath(romPath);
+      if (!result?.ok) throw new Error(result?.error);
+    } catch {
       loadFailedRef.current = true;
       setIdleKey('status.loadFail');
-      latest.current.toast('status.loadFail', result?.error);
+      latest.current.toast('status.loadFail', latest.current.loadHint);
+    } finally {
+      setLoading(false);
     }
   }, []);
 
@@ -134,11 +159,10 @@ export function App() {
     bootRef.current = true;
     void (async () => {
       try {
-        const [s, info, launch, theme] = await Promise.all([
-          api.getSettings(), api.getAppInfo(), api.getLaunchState(), api.getTheme(),
+        const [s, launch, theme] = await Promise.all([
+          api.getSettings(), api.getLaunchState(), api.getTheme(),
         ]);
         setSettings(s);
-        setVersion(info.version);
         setThemeDark(theme.dark);
         if (!launch.onboardingDone) {
           setShowOnboarding(true);
@@ -160,8 +184,18 @@ export function App() {
   // 事件驱动的 UI 状态同步
   useEffect(() => {
     const offs = [
-      api.onRomOpened(() => { loadFailedRef.current = false; setIdleKey('status.notLoaded'); setRefreshKey((k) => k + 1); }),
-      api.onEmuClosed(() => { resetInputState(); setIdleKey(loadFailedRef.current ? 'status.loadFail' : 'status.notLoaded'); }),
+      api.onRomOpened(() => {
+        loadFailedRef.current = false;
+        setIdleKey('status.notLoaded');
+        setRefreshKey((k) => k + 1);
+        setActive('play');
+      }),
+      api.onEmuClosed(() => {
+        resetInputState();
+        setRefreshKey((k) => k + 1);
+        setActive((current) => current === 'play' ? 'game' : current);
+        setIdleKey(loadFailedRef.current ? 'status.loadFail' : 'status.notLoaded');
+      }),
       api.onMenuOpen(() => void browse()),
       api.onNotice((p) => latest.current.toast(p.key)),  // key 都在 translations 里有编译期断言
       api.onThemeChanged((state) => setThemeDark(state.dark)),
@@ -178,7 +212,7 @@ export function App() {
 
   // 键盘输入。焦点在输入框 / 下拉框里时不拦截，否则金手指和调试页没法打字
   useEffect(() => {
-    const active = new Set<string>();
+    const active = new Map<string, string>();
     const isTextTarget = (target: EventTarget | null): boolean => {
       if (!(target instanceof HTMLElement)) return false;
       return target.isContentEditable
@@ -197,26 +231,42 @@ export function App() {
       }
     };
     const onDown = (e: KeyboardEvent) => {
+      if (e.defaultPrevented || dialogOpen.current) return;
+      if (e.code === FIXED_SHORTCUTS.exitFullscreen && immersiveRef.current) {
+        e.preventDefault();
+        if (!e.repeat) exitImmersive();
+        return;
+      }
+      if (!latest.current.emu.romInfo) return;
+      if (!e.altKey && !e.ctrlKey && !e.metaKey &&
+        (e.code === FIXED_SHORTCUTS.quickSave || e.code === FIXED_SHORTCUTS.quickLoad)) {
+        e.preventDefault();
+        if (!e.repeat) {
+          if (e.code === FIXED_SHORTCUTS.quickSave) latest.current.quick.save();
+          else latest.current.quick.requestLoad();
+        }
+        return;
+      }
       if (isTextTarget(e.target)) return;
-      // Esc 退出全屏：放在游戏按键之前，不参与键位映射
-      if (e.code === 'Escape') { e.preventDefault(); if (!e.repeat) exitImmersive(); return; }
-      if (e.code === 'Space') { e.preventDefault(); if (!e.repeat) spaceDown(); return; }
-      if (e.code === 'KeyN') { e.preventDefault(); if (!e.repeat) void step(); return; }
+      if ((e.code === 'Space' || e.code === 'Enter') && e.target instanceof Element && e.target.closest('button, summary, a')) return;
+      if (e.code === FIXED_SHORTCUTS.pauseOrBoost) { e.preventDefault(); if (!e.repeat) spaceDown(); return; }
+      if (e.code === FIXED_SHORTCUTS.frameStep) { e.preventDefault(); if (!e.repeat) void step(); return; }
       if ((e.ctrlKey || e.metaKey) && e.code === 'KeyR') { e.preventDefault(); if (!e.repeat) void reset(); return; }
       // 带修饰键的组合键不是游戏按键
-      if (e.ctrlKey || e.metaKey || e.altKey) return;
+      if (e.ctrlKey || e.metaKey || e.altKey || isReservedGameKey(e.code)) return;
       const button = latest.current.keyMap[e.code];
-      if (!button || active.has(button)) return;
+      if (!button) return;
       e.preventDefault();
-      active.add(button);
+      if (active.has(e.code)) return;
+      active.set(e.code, button);
       holdButton(button, 'keyboard');
     };
     const onUp = (e: KeyboardEvent) => {
-      if (e.code === 'Space') { spaceUp(); return; }
-      const button = latest.current.keyMap[e.code];
+      if (e.code === FIXED_SHORTCUTS.pauseOrBoost) { spaceUp(); return; }
+      const button = active.get(e.code);
       if (!button) return;
-      active.delete(button);
-      releaseButton(button, 'keyboard');
+      active.delete(e.code);
+      if (![...active.values()].includes(button)) releaseButton(button, 'keyboard');
     };
     window.addEventListener('keydown', onDown);
     window.addEventListener('keyup', onUp);
@@ -242,7 +292,7 @@ export function App() {
     void api.setSettings(patch);
   }, []);
 
-  useGamepad(api, settings?.gamepadEnabled ?? true);
+  useGamepad(settings?.gamepadEnabled ?? true);
 
   const emuView = {
     canvasRef: emu.canvasRef,
@@ -256,7 +306,6 @@ export function App() {
     toggleAudio: () => void emu.toggleAudio(),
     doReset: () => void reset(),
     setSpeed: (v: number) => void emu.setSpeed(v),
-    setSpeedTemp: (v: number) => void emu.setSpeedTemp(v),
     screenshot: () => void api.screenshot().then((p) => { if (p) toast('status.savedShot', p.split(/[\\/]/).pop()); }),
     hold: (b: string) => holdButton(b, 'pad'),
     release: (b: string) => releaseButton(b, 'pad'),
@@ -270,7 +319,7 @@ export function App() {
   let statusText = t(idleKey);
   if (loading && !romLoaded) statusText = t('status.loading');
   if (romLoaded) {
-    if (emu.playbackError) { status = 'err'; statusText = `${t('status.error')} · ${emu.playbackError}`; }
+    if (emu.playbackError) { status = 'err'; statusText = t('status.error'); }
     else if (emu.running) { status = 'on'; statusText = t('status.running'); }
     else { status = 'pause'; statusText = t('status.paused'); }
   }
@@ -282,25 +331,40 @@ export function App() {
   return (
     <I18nContext.Provider value={{ lang, t }}>
       <div className={'app-root' + (immersive ? ' immersive' : '')}>
-        <TitleBar romInfo={emu.romInfo} version={version} />
+        <TitleBar romInfo={emu.romInfo} showGame={active !== 'play'} />
         <div className="shell">
-          <Rail active={active} onChange={setActive} advancedMode={settings.advancedMode} status={status} />
-          <aside className="panel">
-            {active === 'game' && <GamePanel romInfo={emu.romInfo} onOpenRom={(p) => void openRomPath(p)} onBrowse={() => void browse()} refreshKey={refreshKey} />}
-            {active === 'control' && <ControlPanel emu={emuView} settings={settings} onSettings={updateSettings} />}
-            {active === 'save' && <SavePanel onToast={(msg) => toastRef.current?.show(msg)} refreshKey={refreshKey} romLoaded={romLoaded} />}
-            {active === 'cheat' && <CheatPanel onToast={(msg) => toastRef.current?.show(msg)} refreshKey={refreshKey} romLoaded={romLoaded} />}
-            {active === 'debug' && settings.advancedMode && <DebugPanel memory={emu.memory} onToast={(msg) => toastRef.current?.show(msg)} />}
-            {active === 'settings' && <SettingsPanel settings={settings} onSettings={updateSettings} />}
-          </aside>
-          <Stage emu={emuView} speedPresets={settings.speedPresets} />
+          <Rail active={active} onChange={(panel) => { setSavesRom(null); setActive(panel); }} advancedMode={settings.advancedMode} />
+          <div className="workspace">
+            <main className="panel library-page" hidden={active !== 'game' || immersive}>
+              <GamePanel romInfo={emu.romInfo} onOpenRom={(p) => void openRomPath(p)}
+                onBrowse={() => void browse()} refreshKey={refreshKey} loading={loading} visible={active === 'game' && !immersive} />
+            </main>
+            {active !== 'game' && active !== 'play' && (
+              <main className={`panel detail-page ${active}-page`} hidden={immersive}>
+                {active === 'control' && <ControlPanel emu={emuView} settings={settings} onSettings={updateSettings} />}
+                {active === 'cheat' && settings.advancedMode && <CheatPanel key={refreshKey} onToast={(msg) => toastRef.current?.show(msg)} romLoaded={romLoaded} />}
+                {active === 'debug' && settings.advancedMode && <DebugPanel memory={emu.memory} onToast={(msg) => toastRef.current?.show(msg)} />}
+                {active === 'settings' && <SettingsPanel settings={settings} onSettings={updateSettings} />}
+              </main>
+            )}
+            <Stage visible={active === 'play'} emu={emuView} speedPresets={settings.speedPresets} keyMap={settings.keyMap}
+              advancedMode={settings.advancedMode} quick={quick} onLibrary={() => setActive('game')}
+              onSaves={() => setSavesRom(emu.romInfo?.romPath === savesRom ? null : emu.romInfo?.romPath ?? null)}
+              onControls={() => setActive('control')}>
+              {active === 'play' && emu.romInfo && emu.romInfo.romPath === savesRom && (
+                <SavePanel key={savesRom} onToast={(msg) => toastRef.current?.show(msg)}
+                  gba={emu.romInfo.platform.toUpperCase() === 'GBA'} />
+              )}
+            </Stage>
+            <StatusBar message={statusText} status={status} speed={emu.speed} audioOn={emu.audioOn}
+              visible={romLoaded || loading || idleKey !== 'status.notLoaded'} />
+          </div>
         </div>
-        <StatusBar message={statusText} status={status}
-          romCode={emu.romInfo?.gameCode ?? ''} speed={emu.speed} audioOn={emu.audioOn} lang={lang} />
         <Toast ref={toastRef} />
         {showOnboarding && (
-          <Onboarding onComplete={() => setShowOnboarding(false)} keyMap={settings.keyMap} />
+          <Onboarding onComplete={() => setShowOnboarding(false)} />
         )}
+        {quick.confirming && <QuickLoadDialog onCancel={quick.cancelLoad} onConfirm={quick.confirmLoad} />}
       </div>
     </I18nContext.Provider>
   );

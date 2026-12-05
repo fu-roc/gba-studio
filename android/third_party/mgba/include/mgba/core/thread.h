@@ -78,6 +78,8 @@ enum mCoreThreadRequest {
 	mTHREAD_REQ_WAIT = 2, // Core-set pause
 	mTHREAD_REQ_RESET = 4,
 	mTHREAD_REQ_RUN_ON = 8,
+	mTHREAD_REQ_CRASHED = 16,
+	mTHREAD_REQ_REWIND_EMPTY = 32,
 };
 
 struct mCoreThreadInternal {
@@ -87,7 +89,8 @@ struct mCoreThreadInternal {
 	int requested;
 
 	Mutex stateMutex;
-	Condition stateCond;
+	Condition stateOnThreadCond;
+	Condition stateOffThreadCond;
 	int interruptDepth;
 	bool frameWasOn;
 
@@ -128,7 +131,6 @@ void mCoreThreadSetRewinding(struct mCoreThread* threadContext, bool);
 void mCoreThreadRewindParamsChanged(struct mCoreThread* threadContext);
 
 struct mCoreThread* mCoreThreadGet(void);
-struct mLogger* mCoreThreadLogger(void);
 
 CXX_GUARD_END
 

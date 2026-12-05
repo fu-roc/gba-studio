@@ -1,4 +1,4 @@
-import { app } from 'electron';
+import { randomUUID } from 'node:crypto';
 import path from 'node:path';
 import fs from 'node:fs';
 import fsPromises from 'node:fs/promises';
@@ -43,13 +43,12 @@ async function moveFile(src: string, dst: string): Promise<void> {
     } catch (err) {
       const code = (err as NodeJS.ErrnoException).code;
       if (code === 'EXDEV') {
-        const tmp = `${dst}.${Date.now()}.tmp`;
-        await fsPromises.copyFile(src, tmp);
+        const tmp = `${dst}.${randomUUID()}.tmp`;
         try {
+          await fsPromises.copyFile(src, tmp, fs.constants.COPYFILE_EXCL);
           await fsPromises.rename(tmp, dst);
-        } catch (copyErr) {
+        } finally {
           await fsPromises.rm(tmp, { force: true }).catch(() => {});
-          throw copyErr;
         }
         return;
       }
@@ -64,58 +63,35 @@ async function moveFile(src: string, dst: string): Promise<void> {
 }
 
 /**
- * 双模式数据位置：
- * - 便携模式：程序目录下存在 portable 标记文件时，数据写入程序目录 data/
- * - 安装模式：使用系统用户数据目录 %APPDATA%/GBA Studio
- *
- * 数据目录本身可以含任意字符（用户名、便携版所在目录都可能是中文）。
+ * 使用 Electron 的用户数据目录，安装版默认为 %APPDATA%/GBA Studio。
+ * 数据目录本身可以含任意字符。
  * 模拟核心写文件经由 writeViaStaging 中转，见那里的说明。
  */
 export class PathService {
-  private _dataDir: string;
-  private _portable: boolean;
-  private _stagingRoot: string;
+  private readonly stagingRoot: string;
 
-  constructor(options: { stagingRoot?: string } = {}) {
-    // 注意：app.isPackaged 在开发模式下为 false，此时 exe 目录即 electron 所在目录
-    const exeDir = path.dirname(app.getPath('exe'));
-    // electron-builder 的 portable target 会把程序解压到 %TEMP% 下的随机目录再运行，
-    // 此时 exeDir 是临时目录，真正的「程序所在目录」由 PORTABLE_EXECUTABLE_DIR 给出。
-    // 直接用 exeDir 会把数据写进临时目录，退出即丢。
-    const portableRoot = process.env['PORTABLE_EXECUTABLE_DIR'] || exeDir;
-    const portableMarker = path.join(portableRoot, 'portable');
-    let portable = false;
-    try { portable = fs.existsSync(portableMarker); } catch { portable = false; }
-
-    if (portable) {
-      this._dataDir = path.join(portableRoot, 'data');
-    } else {
-      this._dataDir = app.getPath('userData');
-    }
-    this._portable = portable;
-    this._stagingRoot = options.stagingRoot ?? pickStagingRoot();
+  constructor(readonly dataDir: string, options: { stagingRoot?: string } = {}) {
+    this.stagingRoot = options.stagingRoot ?? pickStagingRoot();
   }
-
-  get dataDir(): string { return this._dataDir; }
-  get portable(): boolean { return this._portable; }
 
   /** 确保数据目录存在（含子目录） */
   ensureDirs(): void {
-    for (const dir of [this._dataDir, this.savesDir, this.logsDir]) {
+    for (const dir of [this.dataDir, this.savesDir, this.logsDir]) {
       try { fs.mkdirSync(dir, { recursive: true }); } catch { /* 目录创建失败不致命 */ }
     }
   }
 
-  get savesDir(): string { return path.join(this._dataDir, 'saves'); }
-  get logsDir(): string { return path.join(this._dataDir, 'logs'); }
-  get settingsFile(): string { return path.join(this._dataDir, 'settings.json'); }
-  get launchFile(): string { return path.join(this._dataDir, 'launch.json'); }
-  get cheatsFile(): string { return path.join(this._dataDir, 'cheats.json'); }
+  get savesDir(): string { return path.join(this.dataDir, 'saves'); }
+  get logsDir(): string { return path.join(this.dataDir, 'logs'); }
+  get settingsFile(): string { return path.join(this.dataDir, 'settings.json'); }
+  get launchFile(): string { return path.join(this.dataDir, 'launch.json'); }
+  get cheatsFile(): string { return path.join(this.dataDir, 'cheats.json'); }
   get logFile(): string { return path.join(this.logsDir, 'gba-studio.log'); }
 
   /** 每个游戏一组即时存档槽，避免读到别的游戏的存档 */
   stateDir(gameKey: string): string { return path.join(this.savesDir, 'states', gameKey); }
   stateFile(gameKey: string, slot: number): string { return path.join(this.stateDir(gameKey), `slot${slot}.ss0`); }
+  quickStateFile(gameKey: string): string { return path.join(this.stateDir(gameKey), 'quick.ss0'); }
 
   /** 游戏标识：ASCII、稳定，用作电池存档文件名和即时存档目录名 */
   gameKey(romPath: string): string {
@@ -138,11 +114,11 @@ export class PathService {
    * 而目录路径含非 ASCII 字符时这一步会失败（读取不受影响）。
    * 所以先让 shim 写到纯 ASCII 的中转目录，再用 Node 移动到最终位置。
    */
-  get stagingDir(): string { return path.join(this._stagingRoot, `gba-studio-${process.pid}`); }
+  get stagingDir(): string { return path.join(this.stagingRoot, `gba-studio-${process.pid}`); }
 
   /** 返回 false 表示模拟核心没能写出文件；目标位置无法写入时抛错，由调用方处理 */
   async writeViaStaging(finalPath: string, write: (stagedPath: string) => Promise<boolean>): Promise<boolean> {
-    const staged = path.join(this.stagingDir, `${Date.now()}-${Math.random().toString(36).slice(2, 8)}.tmp`);
+    const staged = path.join(this.stagingDir, `${randomUUID()}.tmp`);
     try {
       await fsPromises.mkdir(this.stagingDir, { recursive: true });
       if (!(await write(staged).catch(() => false))) return false;

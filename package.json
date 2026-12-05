@@ -1,7 +1,7 @@
 {
   "name": "gba-studio",
   "productName": "GBA Studio",
-  "version": "1.0.0",
+  "version": "1.0.2",
   "description": "A polished GBA/GB/GBC emulator desktop app with React UI",
   "license": "MIT",
   "private": false,
@@ -25,28 +25,27 @@
     "lint": "eslint src tests/unit",
     "format": "prettier --write \"src/**/*.{ts,tsx,css}\" \"tests/**/*.ts\"",
     "verify": "node tests/e2e/verify.cjs && node tests/e2e/resume.cjs",
-    "dist": "npm run build && electron-builder",
-    "dist:portable": "npm run build && electron-builder --win portable",
-    "dist:nsis": "npm run build && electron-builder --win nsis",
-    "repack:asar": "node build/repack-asar.cjs"
+    "dist": "npm run build && electron-builder --win nsis",
+    "dist:nsis": "npm run dist"
   },
   "dependencies": {
     "electron-updater": "^6.3.9",
     "node-mgba": "^0.3.2"
   },
   "devDependencies": {
-    "@electron/asar": "^3.4.1",
     "@types/node": "^22.10.0",
+    "@types/qrcode": "^1.5.6",
     "@types/react": "^18.3.12",
     "@types/react-dom": "^18.3.1",
     "@vitejs/plugin-react": "^4.3.4",
-    "electron": "^38.8.6",
+    "electron": "^45.6.1",
+    "qrcode": "^1.5.4",
     "react": "^18.3.1",
     "react-dom": "^18.3.1",
-    "electron-builder": "^25.1.8",
+    "electron-builder": "^26.18.0",
     "typescript": "^5.7.2",
-    "vite": "^6.0.5",
-    "vitest": "^2.1.8",
+    "vite": "^6.4.6",
+    "vitest": "^5.1.2",
     "ws": "^8.18.0",
     "@eslint/js": "^9.17.0",
     "eslint": "^9.17.0",
@@ -67,22 +66,10 @@
       "package.json"
     ],
     "asar": false,
-    "asarUnpack": [
-      "node_modules/node-mgba/native/**/*",
-      "node_modules/@koromix/koffi-win32-x64/**/*",
-      "node_modules/koffi/build/**/*",
-      "node_modules/@img/sharp-win32-x64/**/*"
-    ],
     "win": {
       "target": [
         {
           "target": "nsis",
-          "arch": [
-            "x64"
-          ]
-        },
-        {
-          "target": "portable",
           "arch": [
             "x64"
           ]
@@ -99,9 +86,6 @@
       "createStartMenuShortcut": true,
       "shortcutName": "GBA Studio"
     },
-    "portable": {
-      "artifactName": "GBA-Studio-${version}-Portable.${ext}"
-    },
     "publish": [
       {
         "provider": "github",
@@ -109,5 +93,23 @@
         "repo": "gba-studio"
       }
     ]
+  },
+  "engines": {
+    "node": ">=22.12.0"
+  },
+  "overrides": {
+    "node-mgba": {
+      "sharp": "0.35.6"
+    },
+    "app-builder-lib": {
+      "minimatch@^10": "11.0.10",
+      "tar": "8.1.2"
+    },
+    "@electron/universal": {
+      "minimatch@^9": "11.0.10"
+    },
+    "node-gyp": {
+      "tar": "8.1.2"
+    }
   }
 }

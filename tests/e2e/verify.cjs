@@ -14,10 +14,11 @@ const path = require('node:path');
 const http = require('node:http');
 const fs = require('node:fs');
 const os = require('node:os');
+const { buildGbStripesRom } = require('../fixtures/gb-stripes.cjs');
 
 const ROOT = path.resolve(__dirname, '..', '..');
 const WORKSPACE = path.dirname(ROOT);
-const ELECTRON = path.join(ROOT, 'node_modules', 'electron', 'dist', 'electron.exe');
+const ELECTRON = require('electron');
 const PORT = 9237;
 const E2E_DIR = path.join(os.tmpdir(), 'gba-studio-e2e');
 const PROFILE_DIR = path.join(E2E_DIR, '中文 数据目录');
@@ -54,38 +55,6 @@ function probeTaskbarOwner() {
 const getJson = (url) => new Promise((res, rej) => {
   http.get(url, (r) => { let b = ''; r.on('data', (c) => { b += c; }); r.on('end', () => res(b)); }).on('error', rej);
 });
-
-/**
- * 极小的自制 GB 测试 ROM（不是任何游戏的拷贝）：把背景画成 8 像素高、黑白相间的横条。
- * 行的奇偶决定颜色，所以一旦画面行被错位解析，条纹的高度就不对。
- */
-function buildGbStripesRom() {
-  const rom = Buffer.alloc(0x8000, 0);
-  rom[0x100] = 0x00; rom[0x101] = 0xc3; rom.writeUInt16LE(0x150, 0x102); // NOP; JP $150
-  Buffer.from('CEED6666CC0D000B03730083000C000D0008111F8889000EDCCC6EE6DDDDD999BBBB67636E0EECCCDDDC999FBBB9333E', 'hex').copy(rom, 0x104);
-  rom.write('GBTILESTRIPES', 0x134);
-  rom[0x143] = 0x00; // DMG
-  rom[0x147] = 0x00; // 无卡带硬件
-  rom[0x148] = 0x01; // 64 KB
-  rom[0x149] = 0x00; // 无 RAM
-  rom[0x14a] = 0x01; rom[0x14b] = 0x01;
-  let headerSum = 0;
-  for (let i = 0x134; i <= 0x14c; i++) headerSum = (headerSum - rom[i] - 1) & 0xff;
-  rom[0x14d] = headerSum;
-  let globalSum = 0;
-  for (let i = 0; i < rom.length; i++) { if (i !== 0x14e && i !== 0x14f) globalSum = (globalSum + rom[i]) & 0xffff; }
-  rom.writeUInt16LE(globalSum, 0x14e);
-  // 图块 0 全暗、图块 1 全亮；$9800 的背景图块表按行奇偶交替填 0 / 1；然后空转
-  const code = [
-    '210080', '3EFF', '0610', '22', '05', '20FC',
-    '3E00', '0610', '22', '05', '20FC',
-    '210098', '3E00', '0E20',
-    '0620', '22', '05', '20FC', 'EE01', '0D', '20F5',
-    '18FE',
-  ].join('');
-  Buffer.from(code, 'hex').copy(rom, 0x150);
-  return rom;
-}
 
 // ---------- 应用与 CDP ----------
 let child = null;
@@ -150,7 +119,8 @@ const frameCount = () => ev('window.api.frameCount()');
 const statusText = () => ev('document.querySelector("[data-testid=sb-msg]")?.textContent || ""');
 const keyHeld = (bit) => ev(`window.api.readMemory(${KEYINPUT}).then(v => (v & ${bit}) === 0)`);
 const openPanel = async (id) => {
-  await ev(`document.querySelector('.rail-item[data-panel=${id}]')?.click()`);
+  await ev(`document.querySelector('.rail-item[data-panel=${id === 'save' ? 'play' : id}]')?.click()`);
+  if (id === 'save') await ev('document.querySelector("[data-testid=player-saves]")?.click()');
   await wait(200);
 };
 const click = (selector) => ev(`document.querySelector(${JSON.stringify(selector)})?.click()`);
@@ -166,6 +136,8 @@ const KEYS = {
   Space: { key: ' ', code: 'Space', vk: 32 },
   KeyZ: { key: 'z', code: 'KeyZ', vk: 90 },
   KeyQ: { key: 'q', code: 'KeyQ', vk: 81 },
+  F5: { key: 'F5', code: 'F5', vk: 116 },
+  F8: { key: 'F8', code: 'F8', vk: 119 },
 };
 const CTRL = 2;
 const sendKey = (type, def, { text, modifiers = 0 } = {}) => cmd('Input.dispatchKeyEvent', {
@@ -225,30 +197,42 @@ async function main() {
   check('使用独立数据目录（路径含中文）', true, dataDir);
   check('应用已加载', await ev('!!document.getElementById("root")'));
   check('API 注入', await ev('!!(window.api && window.api.getSettings)'));
-  check('导航栏存在', await ev('document.querySelectorAll(".rail-item").length >= 5'));
+  check('默认导航包含游戏库、游玩、按键与画面和设置', await ev(
+    '[...document.querySelectorAll(".rail-item")].map(node => node.dataset.panel).join(",") === "game,play,control,settings"',
+  ));
 
   const layout = await ev(`(() => {
-    const p = document.querySelector('.panel'), h = document.querySelector('.panel-head'), b = document.querySelector('.panel-body');
-    if (!p || !h || !b) return null;
-    const P = p.getBoundingClientRect(), H = h.getBoundingClientRect(), B = b.getBoundingClientRect();
-    return { panelW: Math.round(P.width), headAboveBody: H.bottom <= B.top + 1, sameLeft: Math.abs(H.left - B.left) < 1 };
+    const nav = document.querySelector('.rail').getBoundingClientRect();
+    const library = document.querySelector('.library-page').getBoundingClientRect();
+    const hero = document.querySelector('.library-hero').getBoundingClientRect();
+    return { libraryMain: nav.right <= library.left && library.width > nav.width, heroVisible: hero.width > 500, playerHidden: document.querySelector('.stage').hidden };
   })()`);
-  check('面板是 296px 侧栏，标题在主体上方', !!layout && layout.panelW === 296 && layout.headAboveBody && layout.sameLeft, JSON.stringify(layout));
+  check('首次启动显示独立的游戏库首页', layout.libraryMain && layout.heroVisible && layout.playerHidden, JSON.stringify(layout));
+  await waitFor('首页插图加载', 'document.querySelector(".hero-art").naturalWidth > 0');
 
   await wait(600);
   const onboarding = await ev('!!document.querySelector("[data-testid=onboarding]")');
   check('首次引导显示', onboarding);
   if (onboarding) {
+    await screenshot('ui-welcome.png');
     await click('[data-testid=onboard-skip]');
     await wait(400);
     check('引导可跳过', await ev('!document.querySelector("[data-testid=onboarding]")'));
   }
+  await screenshot('ui-library-first.png', true);
+  await cmd('Emulation.setDeviceMetricsOverride', { width: 960, height: 640, deviceScaleFactor: 1, mobile: false });
+  check('最小窗口内显示打开游戏入口，无横向滚动', await ev(`(() => {
+    const page = document.querySelector('.library-page');
+    const button = document.querySelector('[data-testid=open-rom]').getBoundingClientRect();
+    return page.scrollWidth <= page.clientWidth && button.right <= innerWidth && button.bottom <= innerHeight;
+  })()`));
+  await cmd('Emulation.clearDeviceMetricsOverride');
 
   // 未加载游戏时，依赖游戏的功能应禁用
-  await openPanel('save');
-  check('未加载游戏时存档按钮禁用并提示', await ev(`document.querySelector('[data-act=save]')?.disabled === true && !!document.querySelector('[data-testid=save-need-rom]')`));
-  await openPanel('cheat');
-  check('未加载游戏时不能添加金手指', await ev(`document.getElementById('addCheat')?.disabled === true && document.getElementById('cheatAddr')?.disabled === true`));
+  await openPanel('play');
+  check('未打开游戏时没有存档入口', await ev(`!document.querySelector('[data-testid=player-saves]')`));
+  await openPanel('play');
+  check('未打开游戏时游玩页有明确的空状态', await ev(`!!document.querySelector('.player-empty button') && document.querySelector('.transport').hidden`));
   await openPanel('game');
 
   const missing = path.join(E2E_DIR, '不存在', 'missing.gba');
@@ -256,10 +240,12 @@ async function main() {
   check('打开不存在的 ROM 返回失败', !!fail && fail.ok === false, fail?.error);
 
   // === 2. 加载 ROM 与画面 ===
-  await ev(`window.api.openPath(${JSON.stringify(ROM_PATH)}).then(r => { window.__openResult = r; })`);
+  const libraryGame = `[...document.querySelectorAll('#romList .rom-card')].find(c => c.dataset.path === ${JSON.stringify(ROM_PATH)})`;
+  await waitFor('游戏库显示目标游戏', `!!${libraryGame}`);
+  await ev(`window.api.onRomOpened(r => { window.__openResult = r; }); ${libraryGame}.querySelector('.rom-open').click()`);
   await waitFor('ROM 加载', '!!window.__openResult');
   const openResult = await ev('window.__openResult');
-  check('ROM 加载成功', !!openResult && openResult.ok === true, openResult?.title || openResult?.error);
+  check('从游戏库打开后进入游玩页', !!openResult?.title && await ev('!document.querySelector(".stage").hidden'), openResult?.title);
   await waitFor('帧渲染', 'window.api.frameCount().then(n => n > 5)');
   check('实时帧渲染', true, `frameCount=${await frameCount()}`);
   const nonBlack = await ev(`(() => {
@@ -282,6 +268,36 @@ async function main() {
     matches: [...document.querySelectorAll('#romList .rom-card')].filter(c => c.dataset.path === ${JSON.stringify(ROM_PATH)}).length,
   })`);
   check('游戏库列出该 ROM，且同一文件只出现一次', romList.matches === 1 && romList.zeroSize === 0, JSON.stringify(romList));
+  await openPanel('game');
+  await setInput('gameSearch', 'does-not-match-any-game');
+  await waitFor('搜索无结果时显示提示', '!!document.querySelector(".collection-empty") && !document.querySelector("#romList .rom-card")');
+  check('游戏库可按名称搜索', true);
+  await setInput('gameSearch', '');
+  await waitFor('清空搜索后显示游戏', `!!${libraryGame}`);
+  await ev(`${libraryGame}.querySelector('.star').click()`);
+  await ev(`[...document.querySelectorAll('.library-filters button')].find(b => b.textContent === '收藏').click()`);
+  await waitFor('收藏筛选呈现刚收藏的游戏', `!!${libraryGame} && ${libraryGame}.querySelector('.star').getAttribute('aria-pressed') === 'true'`);
+  check('收藏筛选与星标同步', true);
+  await ev(`[...document.querySelectorAll('.library-filters button')].find(b => b.textContent === '全部').click()`);
+  const framesBeforeReturn = await frameCount();
+  await click('[data-testid=continue-game]');
+  await waitFor('从游戏库返回当前游戏', '!document.querySelector(".stage").hidden');
+  check('返回游戏保留正在运行的会话', (await frameCount()) >= framesBeforeReturn);
+  await ev('document.getElementById("screen").focus()');
+  check('暂无快速存档时读档按钮禁用', await ev('document.querySelector("[data-testid=quick-load]").disabled'));
+  await tapKey('F5');
+  await waitFor('快捷键 F5 保存后可以快速读档', '!document.querySelector("[data-testid=quick-load]").disabled');
+  check('F5 可从游玩页直接快速存档', await ev('window.api.hasQuickState()'));
+  await tapKey('F8');
+  await waitFor('快捷键 F8 打开读档确认', '!!document.querySelector("[data-testid=quick-load-confirmation][open]")');
+  await click('[data-testid=quick-load-cancel]');
+  await waitFor('取消后留在当前游玩页', '!document.querySelector("[data-testid=quick-load-confirmation]") && !document.querySelector(".stage").hidden');
+  check('快速读档可直接在游玩页取消', true);
+  await click('[data-testid=quick-load]');
+  await waitFor('点击快速读档进入确认', '!!document.querySelector("[data-testid=quick-load-confirmation][open]")');
+  await click('[data-testid=quick-load-confirm]');
+  await waitFor('确认后读取快速存档', 'document.querySelector(".toast.show")?.textContent === "已读取快速存档"');
+  check('快速读档确认后仍在游玩页', await ev('!document.querySelector(".stage").hidden'));
 
   // === 3. 键盘输入 ===
   await sendKey('keyDown', KEYS.ArrowDown);
@@ -294,12 +310,17 @@ async function main() {
   check('键盘松开 → 按键释放', true);
 
   // === 4. 速度 / 暂停 / 步进 ===
-  await ev('window.api.setSpeed(4)');
+  await ev(`(() => {
+    const select = document.querySelector('[data-testid=play-speed]');
+    select.value = '4';
+    select.dispatchEvent(new Event('change', { bubbles: true }));
+  })()`);
   await wait(200);
   check('速度切换', await ev('document.querySelector("[data-testid=sb-speed]")?.textContent?.replace("×", "") === "4"'));
+  const beforeFast = await frameCount();
   await wait(1000);
-  const fps4 = Number(await ev('document.querySelector("[data-testid=fps]")?.textContent || 0'));
-  check('快进时 fps 反映真实的模拟帧率', fps4 > 120, `fps=${fps4}`);
+  const fps4 = (await frameCount()) - beforeFast;
+  check('快进时模拟帧率提高', fps4 > 120, `fps≈${fps4}`);
   await ev('window.api.setSpeed(1)');
   await wait(300);
 
@@ -339,23 +360,32 @@ async function main() {
   await ev('window.api.setSpeed(1)');
   await wait(300);
 
-  // 倍速时音频不能断：在页面里挂一个计数钩子，数主进程推过来的音频块
+  // 同时观察 IPC 的 PCM 和 Web Audio 真正安排播放的音源。
   await ev(`(() => {
     window.__audioChunks = 0;
+    window.__audioStarts = 0;
     window.__offAudio = window.api.onAudio(() => { window.__audioChunks++; });
+    const start = AudioBufferSourceNode.prototype.start;
+    AudioBufferSourceNode.prototype.start = function (...args) {
+      window.__audioStarts++;
+      return start.apply(this, args);
+    };
+    window.__restoreAudioStart = () => { AudioBufferSourceNode.prototype.start = start; };
   })()`);
   await ev('window.api.setAudio(true)');
   await ev('window.api.setSpeed(2)');
   await wait(1200);
   const chunksAt2x = await ev('window.__audioChunks');
-  check('2 倍速下音频仍在推流', chunksAt2x > 5, `chunks=${chunksAt2x}`);
+  const startsAt2x = await ev('window.__audioStarts');
+  check('2 倍速下音频仍在播放', chunksAt2x > 5 && startsAt2x > 5, `chunks=${chunksAt2x}, starts=${startsAt2x}`);
   await ev('window.api.setSpeed(8)');
+  await wait(150);
+  const startsAt8x = await ev('window.__audioStarts');
   await wait(1200);
-  const chunksAt8x = await ev('window.__audioChunks');
-  check('8 倍速下音频仍在推流', chunksAt8x > chunksAt2x, `${chunksAt2x} → ${chunksAt8x}`);
-  await ev('window.__offAudio && window.__offAudio()');
+  check('8 倍速默认不安排音频播放', await ev('window.__audioStarts') === startsAt8x);
   await ev('window.api.setSpeed(1)');
-  await wait(300);
+  await waitFor('回到 1 倍速后恢复声音', `window.__audioStarts > ${startsAt8x}`);
+  await ev('window.__offAudio(); window.__restoreAudioStart()');
 
   // 改键只留新键位：把 A 键从 KeyZ 改到 KeyQ，旧键 KeyZ 就不该再触发 A
   await openPanel('control');
@@ -384,6 +414,7 @@ async function main() {
   await wait(300);
   check('恢复默认键位后 Z 又能触发 A 键', (await pressKey(KEYS.KeyZ)) === true);
 
+  await openPanel('play');
   await click('[data-testid=t-play]');
   await waitFor('暂停', `document.querySelector('[data-testid=sb-msg]')?.textContent === "已暂停"`);
   check('暂停后状态栏显示已暂停', true);
@@ -439,6 +470,10 @@ async function main() {
   check('虚拟手柄松开 → 按键释放', true);
 
   // === 7. 金手指 ===
+  await openPanel('settings');
+  await click('[data-testid=advanced-mode]');
+  await waitFor('开启高级工具后显示金手指与调试入口', '!!document.querySelector(".rail-item[data-panel=cheat]") && !!document.querySelector(".rail-item[data-panel=debug]")');
+  check('高级工具可从设置启用', true);
   await openPanel('cheat');
   check('金手指面板可打开', await ev('!!document.querySelector("[data-testid=add-cheat]")'));
   await ev('document.getElementById("cheatAddr").focus()');
@@ -480,9 +515,30 @@ async function main() {
   // === 8. 存档槽 ===
   await openPanel('save');
   check('存档面板 8 槽', await ev('document.querySelectorAll("[data-testid=slots] .slot").length') === 8);
+  check('存档位于当前游戏的游玩界面', await ev(`!!document.querySelector('.stage [data-testid=player-save-panel]') && document.querySelector('.rail-item.active')?.dataset.panel === 'play'`));
+  await click('[data-testid=player-saves]');
+  check('返回游戏后显示当前游玩画面', await ev(`!document.querySelector('[data-testid=player-save-panel]') && !document.querySelector('.player-screen').hidden`));
+  await openPanel('save');
+  await ev(`Array.from(document.querySelectorAll('.save-toolbar button')).find(button => button.textContent === '从手机接收').click()`);
+  await waitFor('开始等待手机传输', `(async () => {
+    const { state } = await window.api.getSaveSyncStatus();
+    return state === 'waiting' || state === 'no-network' ? state : false;
+  })()`);
+  if (await ev('window.api.getSaveSyncStatus().then(status => status.state)') === 'waiting') {
+    await waitFor('存档同步二维码成功显示', 'document.querySelector(".save-sync-pairing img")?.naturalWidth > 0');
+    check('存档同步二维码成功显示', true);
+    check('配对地址默认收起', await ev('document.querySelector(".save-sync-pairing details")?.open === false'));
+    await ev('window.api.stopSaveSync()');
+    await waitFor('停止等待后隐藏二维码', '!document.querySelector(".save-sync-pairing img")');
+  }
   check('加载游戏后存档按钮可用', await ev(`document.querySelector('[data-act=save]')?.disabled === false`));
   check('即时存档成功', (await ev('window.api.saveState(1)')) === true);
   check('第二槽存档成功', (await ev('window.api.saveState(2)')) === true);
+  await click('#refreshSlots');
+  await waitFor('即时档位 2 已刷新', '!document.querySelector("[data-act=load][data-slot=\\"2\\"]").disabled');
+  await click('[data-act=sync][data-slot="2"]');
+  check('同步面板绑定选中的即时存档位 2', await ev(`document.querySelector('[data-act=sync][data-slot="2"]')?.getAttribute('aria-pressed') === 'true' && document.body.innerText.includes('同步即时存档位 2')`));
+  await ev(`Array.from(document.querySelectorAll('.save-toolbar button')).find(button => button.textContent === '游戏内存档').click()`);
   check('读档成功', (await ev('window.api.loadState(2)')) === true);
   const stateDir = path.join(PROFILE_DIR, 'saves', 'states');
   const stateFiles = fs.existsSync(stateDir) ? fs.readdirSync(stateDir, { recursive: true }).map(String).filter((f) => /slot[12]\.ss0$/.test(f)) : [];
@@ -530,21 +586,20 @@ async function main() {
   await ev(`(() => { const sel = document.querySelector('[data-testid=language]'); sel.value = 'en-US'; sel.dispatchEvent(new Event('change', { bubbles: true })); })()`);
   await wait(300);
   const enLabel = await ev('document.querySelector(".rail-item[data-panel=game] span")?.textContent');
-  check('中英双语切换', enLabel === 'Games', `label=${enLabel}`);
+  check('中英双语切换', enLabel === 'Game Library', `label=${enLabel}`);
+  await openPanel('play');
   await click('[data-testid=t-play]');
   await waitFor('英文状态下暂停', `document.querySelector('[data-testid=sb-msg]')?.textContent === "Paused"`);
   check('英文界面下状态栏文案也是英文', true, await statusText());
   await click('[data-testid=t-play]');
   await wait(200);
+  await openPanel('settings');
   const upd = await ev('window.api.checkUpdates()');
   await wait(300);
   const updMsg = await ev(`[...document.querySelectorAll('.panel-body .note')].map(n => n.textContent).join('|')`);
   check('开发版检查更新如实提示不支持自动更新', !!upd && upd.status === 'unavailable' && /not available/i.test(updMsg), updMsg);
   await ev(`(() => { const sel = document.querySelector('[data-testid=language]'); sel.value = 'zh-CN'; sel.dispatchEvent(new Event('change', { bubbles: true })); })()`);
   await wait(200);
-  await click('[data-testid=advanced-mode]');
-  await wait(300);
-  check('高级层开关生效', await ev('!!document.querySelector(".rail-item[data-panel=debug]")'));
 
   // === 9b. 主题：亮色 / 暗色 / 跟随系统 ===
   const pickTheme = (mode) => ev(`(() => { const sel = document.querySelector('[data-testid=theme]'); sel.value = '${mode}'; sel.dispatchEvent(new Event('change', { bubbles: true })); })()`);
@@ -552,17 +607,21 @@ async function main() {
   await waitFor('切到亮色主题', `document.documentElement.dataset.theme === 'light'`, 4000);
   check('亮色主题落到 html[data-theme]', true);
   const lightBg = await ev('getComputedStyle(document.body).backgroundColor');
-  check('亮色主题把背景刷成浅色', lightBg === 'rgb(244, 246, 250)', lightBg);
+  check('亮色主题把背景刷成浅色', lightBg === 'rgb(247, 246, 240)', lightBg);
   const lightText = await ev('getComputedStyle(document.body).color');
-  check('亮色主题把正文刷成深色', lightText === 'rgb(28, 36, 50)', lightText);
+  check('亮色主题把正文刷成深色', lightText === 'rgb(32, 44, 37)', lightText);
   await pickTheme('dark');
   await waitFor('切到暗色主题', `document.documentElement.dataset.theme === 'dark'`, 4000);
-  check('暗色主题可手动锁定', (await ev('getComputedStyle(document.body).backgroundColor')) === 'rgb(12, 14, 20)');
+  check('暗色主题可手动锁定', (await ev('getComputedStyle(document.body).backgroundColor')) === 'rgb(22, 29, 25)');
+  await openPanel('game');
+  await screenshot('ui-library-dark.png', true);
+  await openPanel('settings');
   await pickTheme('system');
   await wait(400);
   check('切回跟随系统后主题由系统决定', await ev('["light","dark"].includes(document.documentElement.dataset.theme)'));
 
   // === 9c. 沉浸式全屏 ===
+  await openPanel('play');
   await click('[data-testid=t-full]');
   await waitFor('进入全屏', '!!document.querySelector(".app-root.immersive")', 4000);
   check('全屏隐藏标题栏与侧栏', await ev(`(() => {
@@ -633,10 +692,10 @@ async function main() {
   fs.writeFileSync(BROKEN_ROM_PATH, Buffer.from({ length: 2048 }, (_, i) => (i * 7) & 0xff));
   await openPanel('game');
   await waitFor('坏文件出现在游戏库', `[...document.querySelectorAll('#romList .rom-card')].some(c => c.dataset.path === ${JSON.stringify(BROKEN_ROM_PATH)})`);
-  await ev(`[...document.querySelectorAll('#romList .rom-card')].find(c => c.dataset.path === ${JSON.stringify(BROKEN_ROM_PATH)}).click()`);
+  await ev(`[...document.querySelectorAll('#romList .rom-card')].find(c => c.dataset.path === ${JSON.stringify(BROKEN_ROM_PATH)}).querySelector('.rom-open').click()`);
   await waitFor('加载失败状态', `document.querySelector('[data-testid=sb-msg]')?.textContent === "加载失败"`);
   check('打开坏文件：状态栏提示加载失败', true);
-  check('打开坏文件：界面回到未加载状态', await ev(`document.querySelector('[data-testid=doc-title]')?.textContent.includes("未加载游戏") && !document.querySelector('[data-testid=power-led]')?.classList.contains("on")`));
+  check('打开坏文件：界面回到可选择其他游戏的状态', await ev(`document.querySelector('[data-testid=doc-title]')?.textContent.includes("未加载游戏") && !document.querySelector(".library-page").hidden`));
   check('打开坏文件：弹出带原因的提示', await ev(`document.querySelector('.toast.show')?.textContent?.startsWith('加载失败 · ')`), await ev('document.querySelector(".toast")?.textContent'));
 
   // === 13. 截图（供人工检查；ui-game.png 对应 README 用的那张） ===
@@ -656,6 +715,8 @@ async function main() {
   }
   check('打开游戏后把「上次游玩」写进启动状态', readLast() === ROM_PATH, `${Date.now() - t0}ms · ${String(readLast()).slice(0, 80)}`);
   await wait(3200);
+  await openPanel('play');
+  await screenshot('ui-player.png', true);
   await openPanel('game');
   await screenshot('ui-game.png', true);
   await openPanel('save');

@@ -1,9 +1,10 @@
-import React, { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useI18n } from '../../i18n';
 import type { EmulatorView } from '../Stage';
 import type { AppSettings } from '../../../shared/types';
 import { KeyMapEditor } from '../KeyMapEditor';
 import { shortcutLabel } from '../keyLabels';
+import { FIXED_SHORTCUTS } from '../../../shared/shortcuts';
 
 interface Props {
   emu: EmulatorView;
@@ -53,9 +54,15 @@ export function ControlPanel({ emu, settings, onSettings }: Props) {
   const { t } = useI18n();
   // 音量滑块拖动时每次 change 都落盘会写几十次文件：先只改内存，停下来再持久化
   const [volume, setVolume] = useState(settings.volume ?? 0.7);
+  const [fastVolume, setFastVolume] = useState(settings.fastForwardVolume);
   const saveTimer = useRef(0);
+  const saveFastTimer = useRef(0);
   useEffect(() => { setVolume(settings.volume ?? 0.7); }, [settings.volume]);
-  useEffect(() => () => window.clearTimeout(saveTimer.current), []);
+  useEffect(() => { setFastVolume(settings.fastForwardVolume); }, [settings.fastForwardVolume]);
+  useEffect(() => () => {
+    window.clearTimeout(saveTimer.current);
+    window.clearTimeout(saveFastTimer.current);
+  }, []);
   const commitVolume = (value: number) => {
     setVolume(value);
     window.clearTimeout(saveTimer.current);
@@ -63,8 +70,8 @@ export function ControlPanel({ emu, settings, onSettings }: Props) {
   };
   return (
     <>
-      <div className="panel-head"><h2>{t('control.title')}</h2><p>{t('control.subtitle')}</p></div>
-      <div className="panel-body">
+      <div className="panel-head"><h1>{t('control.title')}</h1><p>{t('control.subtitle')}</p></div>
+      <div className="panel-body preferences-grid">
         {/* 暂停 / 步进 / 重置 / 静音 / 切速度都在画面下方的工具条上，这里只放设置项，避免同一件事两套开关 */}
         <div className="group">
           <div className="group-title">{t('control.speed')}</div>
@@ -83,6 +90,22 @@ export function ControlPanel({ emu, settings, onSettings }: Props) {
           <label className="field-label">{t('control.volume')}</label>
           <input type="range" min="0" max="100" value={Math.round(volume * 100)}
             onChange={(e) => commitVolume(Number(e.target.value) / 100)} style={{ width: '100%' }} aria-label="Volume" />
+          <label className="field-label" htmlFor="fast-forward-volume">{t('control.fastForwardVolume')}</label>
+          <div className="kv">
+            <input type="range" id="fast-forward-volume" min="0" max="100" value={Math.round(fastVolume * 100)}
+              onChange={(event) => {
+                const value = Number(event.target.value) / 100;
+                setFastVolume(value);
+                window.clearTimeout(saveFastTimer.current);
+                saveFastTimer.current = window.setTimeout(() => onSettings({ fastForwardVolume: value }), 250);
+              }} style={{ width: '100%' }} />
+            <b>{Math.round(fastVolume * 100)}%</b>
+          </div>
+          <label className="kv">
+            <span>{t('control.muteHighSpeed')}</span>
+            <input type="checkbox" checked={settings.muteHighSpeed}
+              onChange={(event) => onSettings({ muteHighSpeed: event.target.checked })} data-testid="mute-high-speed" />
+          </label>
         </div>
 
         <div className="group">
@@ -101,13 +124,15 @@ export function ControlPanel({ emu, settings, onSettings }: Props) {
           </select>
         </div>
 
-        <div className="group">
-          <div className="group-title">{t('control.keymap')}</div>
+        <div className="group keyboard-settings">
+          <h2 className="group-title">{t('control.keymap')}</h2>
           <KeyMapEditor settings={settings} onSettings={onSettings} />
-          <div className="group-title" style={{ marginTop: 10 }}>{t('key.shortcutFixed')}</div>
+          <h2 className="group-title shortcuts-heading">{t('key.shortcutFixed')}</h2>
+          <div className="kv"><span>{t('save.quickSave')}</span><span>{FIXED_SHORTCUTS.quickSave}</span></div>
+          <div className="kv"><span>{t('save.quickLoad')}</span><span>{FIXED_SHORTCUTS.quickLoad}</span></div>
           <div className="kv"><span>{t('key.spaceTap')}</span><span>{shortcutLabel(['Space'])}</span></div>
           <div className="kv"><span>{t('key.spaceHold')}</span><span>{shortcutLabel(['Space'])} · {settings.boostSpeed}×</span></div>
-          <div className="kv"><span>{t('key.step')}</span><span>{shortcutLabel(['KeyN'])}</span></div>
+          {settings.advancedMode && <div className="kv"><span>{t('key.step')}</span><span>{shortcutLabel(['KeyN'])}</span></div>}
           <div className="kv"><span>{t('key.reset')}</span><span>Ctrl+R</span></div>
         </div>
       </div>

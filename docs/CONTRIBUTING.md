@@ -2,7 +2,7 @@
 
 ## 开发环境
 
-- Node.js 20+（推荐 22）
+- Node.js 22.12+
 - npm 10+
 - Windows（node-mgba 的预编译 DLL 目前仅 Windows；其他平台需自行编译 libmgba shim）
 
@@ -37,7 +37,7 @@ tests/
 | `npm start` | 启动应用 |
 | `npm test` | Vitest 单测 |
 | `npm run verify` | 端到端验证（需工作区有绿宝石 ROM） |
-| `npm run dist` | 打包安装器 + 便携版 |
+| `npm run dist` | 打包 Windows x64 安装器 |
 
 ## 代码约定
 

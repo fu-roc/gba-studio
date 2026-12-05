@@ -10,7 +10,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 
 const ROOT = path.resolve(__dirname, '..', '..');
-const ELECTRON = path.join(ROOT, 'node_modules', 'electron', 'dist', 'electron.exe');
+const ELECTRON = require('electron');
 const PORT = 9238;
 const E2E_DIR = path.join(os.tmpdir(), 'gba-studio-e2e');
 const PROFILE_DIR = path.join(E2E_DIR, '中文 数据目录');
@@ -64,7 +64,8 @@ async function main() {
       throw new Error(`等待超时: ${label}`);
     };
     const openPanel = async (panel) => {
-      await ev(`document.querySelector('.rail-item[data-panel=${panel}]')?.click()`);
+      await ev(`document.querySelector('.rail-item[data-panel=${panel === 'save' ? 'play' : panel}]')?.click()`);
+      if (panel === 'save') await ev('document.querySelector("[data-testid=player-saves]")?.click()');
       await wait(250);
     };
 

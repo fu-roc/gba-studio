@@ -4,11 +4,12 @@ import fs from 'node:fs/promises';
 import type { MgbaInstance, VideoPacket, AudioChunk, MediaSink } from 'node-mgba' with { "resolution-mode": "import" };
 import type {
   RomInfo, FramePacket, AudioPacket, MemoryReads, MemoryPacket,
-  CheatRule, CheatWidth,
+  CheatInput, CheatPatch, CheatRule, CheatWidth, SlotInfo,
 } from '../shared/types.js';
 import { isValidSlot, normalizeRomPath, SLOT_COUNT } from './paths.js';
 import { FrameClock } from './frameClock.js';
 import { cheatWrite } from './cheatCodec.js';
+import { portableGbaState } from './PortableState.js';
 import type { PathService } from './paths.js';
 import type { ConfigService } from './ConfigService.js';
 import type { LogService } from './LogService.js';
@@ -87,6 +88,8 @@ export class EmulatorSession {
   private batteryChain: Promise<boolean> = Promise.resolve(true);
   /** 金手指持久化串行化：读-改-写并发会丢掉别的游戏的规则 */
   private cheatChain: Promise<unknown> = Promise.resolve();
+  private cheatReady = false;
+  private stateWriteChain: Promise<unknown> = Promise.resolve();
 
   constructor(
     private paths: PathService,
@@ -97,10 +100,103 @@ export class EmulatorSession {
   ) {}
 
   get isRunning(): boolean { return this.running; }
-  get isOpen(): boolean { return this.emu !== null; }
-  get currentSpeed(): number { return this.speed; }
   get currentRomPath(): string | null { return this.romPath; }
   get currentFrameCount(): number { return this.frameCounter; }
+
+  async stateForSync(slot: number): Promise<{ romPath: string; bytes: Buffer | null }> {
+    const romPath = this.romPath;
+    const target = this.getStateFile(slot);
+    if (!romPath || !target || this.emu?.console.platform.toUpperCase() !== 'GBA') {
+      throw new Error('Open a GBA game and select a valid slot');
+    }
+    await this.stateWriteChain;
+    const bytes = await this.readSyncState(target);
+    return { romPath, bytes };
+  }
+
+  private readSyncState(target: string): Promise<Buffer | null> {
+    return fs.readFile(target).catch((error: NodeJS.ErrnoException) => {
+      if (error.code === 'ENOENT') return null;
+      throw error;
+    });
+  }
+
+  installSyncedState(romPath: string, slot: number, bytes: Buffer, expected: Buffer | null): Promise<boolean> {
+    return this.withStateWrite(async () => {
+      if (this.romPath !== romPath) return false;
+      const target = this.getStateFile(slot);
+      if (!target) return false;
+      const current = await this.readSyncState(target);
+      if (current ? !expected?.equals(current) : expected !== null) return false;
+      if (current && portableGbaState(current)?.equals(bytes)) return true;
+      return this.paths.writeViaStaging(target, async staged => {
+        await fs.writeFile(staged, bytes);
+        const { Mgba } = await import('node-mgba');
+        const probe = await Mgba.load(romPath);
+        try { if (!await probe.states.loadFromFile(staged)) return false; }
+        finally { await probe.close(); }
+        if (this.romPath !== romPath) return false;
+        if (current) await fs.copyFile(target, `${target}.sync-${Date.now()}.bak`, fsConstants.COPYFILE_EXCL);
+        return true;
+      });
+    });
+  }
+
+  async snapshotBatteryForSync(): Promise<{ romPath: string; bytes: Buffer | null }> {
+    const { emu, romPath, savPath } = this;
+    if (!emu || !romPath || !savPath || emu.console.platform.toUpperCase() !== 'GBA') {
+      throw new Error('Open a GBA game to sync');
+    }
+    if (!await this.flushBattery(emu, savPath, true) || this.emu !== emu) throw new Error('Battery snapshot failed');
+    const bytes = await fs.readFile(savPath).catch((error: NodeJS.ErrnoException) => {
+      if (error.code === 'ENOENT') return null;
+      throw error;
+    });
+    return { romPath, bytes };
+  }
+
+  installSyncedBattery(romPath: string, bytes: Buffer, expected: Buffer | null): Promise<boolean> {
+    const run = this.openChain.then(async () => {
+      if (this.romPath && this.romPath !== romPath) return false;
+      const { emu, running } = this;
+      const savPath = this.paths.batterySavePath(romPath, '');
+      try {
+        if (emu) {
+          await this.pause();
+          if (!await this.flushBatteryNow()) return false;
+        }
+        await this.batteryChain;
+        const current = await fs.readFile(savPath).catch((error: NodeJS.ErrnoException) => {
+          if (error.code === 'ENOENT') return null;
+          throw error;
+        });
+        if (current?.equals(bytes)) return true;
+        if (current ? !expected?.equals(current) : expected !== null) return false;
+        return await this.paths.writeViaStaging(savPath, async staged => {
+          await fs.writeFile(staged, bytes);
+          const { Mgba } = await import('node-mgba');
+          const probe = await Mgba.load(romPath);
+          try {
+            if (!await probe.client.loadBatteryFile(staged)) return false;
+          } finally { await probe.close(); }
+          if (current) await fs.copyFile(savPath, `${savPath}.sync-${Date.now()}.bak`, fsConstants.COPYFILE_EXCL);
+          // A focus or timer event can enqueue a flush while an earlier write is pending.
+          let pending: Promise<boolean>;
+          do {
+            pending = this.batteryChain;
+            await pending;
+          } while (pending !== this.batteryChain);
+          if (this.emu !== emu || this.running) return false;
+          await this.close(true, true, false);
+          return true;
+        });
+      } finally {
+        if (emu && running && this.emu === emu) this.resume();
+      }
+    });
+    this.openChain = run.catch(() => {});
+    return run;
+  }
 
   /**
    * 打开 ROM。调用被串行化：并发 open 会让两次 close 与 open 交错推进 token，
@@ -139,6 +235,8 @@ export class EmulatorSession {
       await this.loadBattery(loaded, savPath);
       await this.loadCheats();
       if (myToken !== this.token) throw new Error(SESSION_REPLACED);
+      await this.config.markPlayed(target, path.basename(target));
+      if (myToken !== this.token) throw new Error(SESSION_REPLACED);
 
       this.speed = clampSpeed(settings.speed);
       this.tempSpeed = 0;
@@ -168,7 +266,6 @@ export class EmulatorSession {
       this.send('speed', { speed: this.speed });
       this.send('audio-state', { enabled: this.audioEnabled });
       this.log.info(`ROM opened: ${info.title} [${info.gameCode}] ${info.romSize} bytes`);
-      await this.config.markPlayed(target, path.basename(target));
       return info;
     } catch (err) {
       // 当前会话已经关掉了：必须通知界面，否则界面还显示旧游戏在运行
@@ -194,8 +291,10 @@ export class EmulatorSession {
     this.heldButtons.clear();
     this.frameCounter = 0;
     this.cheats.clear();
+    this.cheatReady = false;
 
     if (emu) {
+      this.send('audio-reset', null);
       if (flush) await this.flushBattery(emu, savPath, false);
       try { await emu.close(); } catch (err) { this.log.warn(`emu.close failed: ${String(err)}`); }
     }
@@ -314,16 +413,18 @@ export class EmulatorSession {
       // 上一帧的 tick 还没返回（暂停 / 步进正在插队）时先排队，不和它并行跑
       await this.tickChain.catch(() => { /* 上一帧失败不影响这一帧 */ });
       if (!this.running || token !== this.token) return;
-      const packet = await this.queueTick(() => this.emu!.controls.tick(this.speed));
+      const frames = this.speed;
+      const packet = await this.queueTick(() => this.emu!.controls.tick(frames));
       if (token !== this.token) return;
       // 这一帧的 tick 已经跑完了，暂停也要把它连同帧数一起落地，
       // 否则帧数会比模拟核心慢一拍，紧接着的单帧步进就会被算成两帧
-      this.frameCounter += this.speed;
+      this.frameCounter += frames;
       this.send('frame', this.toFramePacket(packet));
     } catch (err) {
       this.log.error('Frame loop error', err);
       if (token === this.token) {
         this.running = false;
+        this.send('audio-reset', null);
         this.onPlaybackError(String(err instanceof Error ? err.message : err));
       }
       return;
@@ -450,14 +551,17 @@ export class EmulatorSession {
   async pause(): Promise<number | null> {
     const emu = this.emu;
     if (!emu) return null;
+    const { token, savPath } = this;
     if (!this.running && !this.loopToken) return this.frameCounter;
     this.running = false;
+    this.send('audio-reset', null);
     if (this.loopTimer) { clearTimeout(this.loopTimer); this.loopTimer = null; }
     // tick 返回之后 frameLoop 还要同步地推进帧数并发出画面，等一个宏任务让它跑完
     await this.tickChain.catch(() => { /* 在途 tick 失败时暂停照常完成 */ });
     await new Promise<void>((resolve) => setImmediate(resolve));
+    if (token !== this.token) return null;
     // 暂停通常意味着用户要离开：立刻把电池存档落盘，而不是等下一个定时点
-    void this.flushBattery(emu, this.savPath, false);
+    void this.flushBattery(emu, savPath, false);
     return this.frameCounter;
   }
 
@@ -500,6 +604,7 @@ export class EmulatorSession {
 
   setAudio(enabled: boolean): boolean {
     this.audioEnabled = !!enabled;
+    if (!this.audioEnabled) this.send('audio-reset', null);
     this.send('audio-state', { enabled: this.audioEnabled });
     return this.audioEnabled;
   }
@@ -521,10 +626,12 @@ export class EmulatorSession {
   }
 
   async reset(): Promise<boolean> {
-    const emu = this.emu;
+    const { emu, token } = this;
     if (!emu) return false;
     try {
       await emu.reset();
+      if (token !== this.token) return false;
+      this.send('audio-reset', null);
       this.frameCounter = 0;
       // 重置会清掉模拟核心里的按键状态，物理上还按着的键要重新生效
       await this.applyHeldButtons();
@@ -539,43 +646,122 @@ export class EmulatorSession {
   }
 
   // ---------- 存档 ----------
-  async saveState(slot: number): Promise<boolean> {
-    const emu = this.emu;
-    if (!emu || !isValidSlot(slot)) return false;
-    try {
-      return await this.paths.writeViaStaging(
-        this.paths.stateFile(this.gameKey, slot),
-        (staged) => emu.client.saveState(staged),
-      );
-    } catch (err) { this.log.error(`saveState slot ${slot} failed`, err); return false; }
+  private withStateWrite<T>(task: () => Promise<T>): Promise<T> {
+    const run = this.stateWriteChain.then(task);
+    this.stateWriteChain = run.catch(() => {});
+    return run;
   }
 
-  async loadState(slot: number): Promise<boolean> {
-    const emu = this.emu;
-    if (!emu || !isValidSlot(slot)) return false;
-    try {
-      const ok = await emu.states.loadFromFile(this.paths.stateFile(this.gameKey, slot));
-      // 读档同样会清掉按键状态
-      if (ok) await this.applyHeldButtons();
-      return ok;
-    } catch (err) { this.log.error(`loadState slot ${slot} failed`, err); return false; }
+  saveState(slot: number): Promise<boolean> {
+    return this.saveStateFile(this.getStateFile(slot));
   }
 
-  async listStates(): Promise<{ slot: number; size: number; mtime: number }[]> {
-    const slots: { slot: number; size: number; mtime: number }[] = [];
-    for (let slot = 1; slot <= SLOT_COUNT; slot++) {
-      let size = 0;
-      let mtime = 0;
-      if (this.gameKey) {
+  saveQuickState(romPath: string): Promise<boolean> {
+    return this.saveStateFile(this.getQuickStateFile(romPath));
+  }
+
+  async hasQuickState(): Promise<boolean> {
+    const file = this.romPath && this.getQuickStateFile(this.romPath);
+    if (!file) return false;
+    const token = this.token;
+    const info = await fs.stat(file).catch(() => null);
+    return token === this.token && !!info?.isFile() && info.size > 0;
+  }
+
+  private getQuickStateFile(romPath: string): string | null {
+    return this.emu && this.romPath === romPath ? this.paths.quickStateFile(this.gameKey) : null;
+  }
+
+  private async saveStateFile(target: string | null): Promise<boolean> {
+    const { emu, token } = this;
+    if (!emu || !target) return false;
+    return this.withStateWrite(async () => {
+      if (token !== this.token) return false;
+      try {
+        return await this.paths.writeViaStaging(target, (staged) => emu.client.saveState(staged));
+      } catch (err) { this.log.error(`saveState failed: ${target}`, err); return false; }
+    });
+  }
+
+  async importState(
+    slot: number,
+    selectFile: () => Promise<string | null>,
+    confirmOverwrite: () => Promise<boolean>,
+  ): Promise<boolean | null> {
+    const { romPath, token } = this;
+    const target = this.getStateFile(slot);
+    if (!target || !romPath) return false;
+    const selected = await selectFile();
+    if (!selected) return null;
+    return this.withStateWrite(async () => {
+      if (token !== this.token) return false;
+      let canceled = false;
+      try {
+        const imported = await this.paths.writeViaStaging(target, async (staged) => {
+          const info = await fs.stat(selected);
+          if (!info.isFile() || !info.size) return false;
+          await fs.copyFile(selected, staged, fsConstants.COPYFILE_EXCL);
+
+          // 让同一 ROM 的独立核心验证即将写入的副本，保留当前游玩进度。
+          const { Mgba } = await import('node-mgba');
+          const validator = await Mgba.load(romPath);
+          let valid: boolean;
+          try { valid = await validator.states.loadFromFile(staged); }
+          finally { await validator.close(); }
+          if (!valid || token !== this.token) return false;
+
+          // 只把目标确实不存在当作空槽。权限等错误经外层日志回报。
+          const occupied = await fs.stat(target).then(() => true, (err: NodeJS.ErrnoException) => {
+            if (err.code !== 'ENOENT') throw err;
+            return false;
+          });
+          if (token !== this.token) return false;
+          canceled = occupied && !(await confirmOverwrite());
+          return !canceled && token === this.token;
+        });
+        return canceled ? null : imported;
+      } catch (err) {
+        this.log.error(`importState slot ${slot} failed`, err);
+        return false;
+      }
+    });
+  }
+
+  loadState(slot: number): Promise<boolean> {
+    return this.loadStateFile(this.getStateFile(slot));
+  }
+
+  loadQuickState(romPath: string): Promise<boolean> {
+    return this.loadStateFile(this.getQuickStateFile(romPath));
+  }
+
+  private async loadStateFile(target: string | null): Promise<boolean> {
+    const { emu, token } = this;
+    if (!emu || !target) return false;
+    return this.withStateWrite(async () => {
+      if (token !== this.token) return false;
+      try {
+        const loaded = await emu.states.loadFromFile(target);
+        if (!loaded || token !== this.token) return false;
+        this.send('audio-reset', null);
+        await this.applyHeldButtons();
+        return true;
+      } catch (err) { this.log.error(`loadState failed: ${target}`, err); return false; }
+    });
+  }
+
+  async listStates(): Promise<SlotInfo[]> {
+    const { gameKey } = this;
+    return Promise.all(Array.from({ length: SLOT_COUNT }, async (_, index) => {
+      const slot = index + 1;
+      if (gameKey) {
         try {
-          const stat = await fs.stat(this.paths.stateFile(this.gameKey, slot));
-          size = stat.size;
-          mtime = stat.mtimeMs;
+          const stat = await fs.stat(this.paths.stateFile(gameKey, slot));
+          if (stat.isFile()) return { slot, size: stat.size, mtime: stat.mtimeMs };
         } catch { /* 空槽 */ }
       }
-      slots.push({ slot, size, mtime });
-    }
-    return slots;
+      return { slot, size: 0, mtime: 0 };
+    }));
   }
 
   /** 当前游戏某个存档槽的文件路径；没有加载游戏或槽位非法时返回 null */
@@ -604,13 +790,35 @@ export class EmulatorSession {
   }
 
   // ---------- 金手指（按游戏隔离） ----------
-  private async loadCheats(): Promise<void> {
-    const all = await this.config.loadCheats();
-    const mine = all.filter((c) => c.gameCode === undefined || c.gameCode === this.gameCode);
-    this.cheats = new Map(mine.map((c) => [c.id, { ...c, gameCode: this.gameCode }]));
-    this.nextCheatId = mine.reduce((max, c) => Math.max(max, c.id), 0) + 1;
-    // 早期版本的规则不分游戏：归到升级后第一个打开的游戏名下
-    if (mine.some((c) => c.gameCode === undefined)) await this.persistCheats();
+  private loadCheats(): Promise<void> {
+    const { token, romPath, gameCode } = this;
+    if (!romPath) return Promise.resolve();
+    return this.withCheatLock(async () => {
+      if (token !== this.token) return;
+      const all = await this.config.loadCheats();
+      if (token !== this.token) return;
+      const mine = all.filter((rule) => rule.romPath === romPath);
+      let nextId = mine.reduce((max, rule) => Math.max(max, rule.id), 0) + 1;
+      const migrated = all.filter((rule) => !rule.romPath && (rule.gameCode === gameCode || rule.gameCode === undefined));
+      if (migrated.length) {
+        // 旧记录无法区分同一代码的 ROM。迁移后由玩家核对地址并重新启用。
+        const migratedRules = migrated.map((rule) => ({
+          ...rule, id: nextId++, romPath, gameCode, enabled: false,
+        }));
+        try {
+          const oldRules = new Set(migrated);
+          await this.config.saveCheats([...all.filter((rule) => !oldRules.has(rule)), ...migratedRules]);
+          mine.push(...migratedRules);
+          if (token === this.token) this.send('notice', { key: 'cheat.migrated' });
+        } catch {
+          if (token === this.token) this.send('notice', { key: 'cheat.writeFail' });
+        }
+      }
+      if (token !== this.token) return;
+      this.cheats = new Map(mine.map((rule) => [rule.id, rule]));
+      this.nextCheatId = nextId;
+      this.cheatReady = true;
+    });
   }
 
   /**
@@ -625,17 +833,19 @@ export class EmulatorSession {
     return run;
   }
 
-  private async persistCheats(): Promise<void> {
+  private async persistCheats(romPath: string, token: number, rules: Map<number, CheatRule>): Promise<void> {
     const others = (await this.config.loadCheats())
-      .filter((c) => c.gameCode !== undefined && c.gameCode !== this.gameCode);
-    await this.config.saveCheats([...others, ...this.cheats.values()]);
+      .filter((rule) => rule.romPath !== romPath);
+    await this.config.saveCheats([...others, ...rules.values()]);
+    if (token === this.token) this.cheats = rules;
   }
 
   listCheats(): CheatRule[] { return [...this.cheats.values()]; }
 
-  addCheat(input: Omit<CheatRule, 'id'>): Promise<CheatRule> {
+  addCheat(input: CheatInput): Promise<CheatRule> {
+    const { token, romPath, gameCode } = this;
     return this.withCheatLock(async () => {
-      if (!this.emu) throw new Error('No ROM loaded');
+      if (!romPath || !this.cheatReady || token !== this.token) throw new Error(SESSION_REPLACED);
       const id = this.nextCheatId++;
       const width = ([8, 16, 32].includes(Number(input.width)) ? Number(input.width) : 8) as CheatWidth;
       const rule: CheatRule = {
@@ -645,19 +855,22 @@ export class EmulatorSession {
         width,
         value: Number(input.value) >>> 0,
         enabled: input.enabled !== false,
-        gameCode: this.gameCode,
+        gameCode,
+        romPath,
       };
-      this.cheats.set(id, rule);
-      await this.persistCheats();
+      const rules = new Map(this.cheats).set(id, rule);
+      await this.persistCheats(romPath, token, rules);
       return rule;
     });
   }
 
-  updateCheat(id: number, patch: Partial<CheatRule>): Promise<CheatRule | null> {
+  updateCheat(id: number, patch: CheatPatch): Promise<CheatRule | null> {
+    const { token, romPath } = this;
     return this.withCheatLock(async () => {
+      if (!romPath || !this.cheatReady || token !== this.token) return null;
       const current = this.cheats.get(Number(id));
       if (!current) return null;
-      const next: CheatRule = { ...current, ...patch, id: current.id, gameCode: this.gameCode };
+      const next: CheatRule = { ...current, ...patch, id: current.id, gameCode: current.gameCode, romPath };
       // 与添加时同样的约束：地址 / 数值收敛成 32 位无符号，标签沿用长度上限
       const address = Number(next.address);
       const value = Number(next.value);
@@ -665,17 +878,21 @@ export class EmulatorSession {
       next.address = address >>> 0;
       next.value = value >>> 0;
       next.label = String(next.label ?? '').slice(0, 40) || current.label;
-      this.cheats.set(current.id, next);
-      await this.persistCheats();
+      next.enabled = typeof next.enabled === 'boolean' ? next.enabled : current.enabled;
+      const rules = new Map(this.cheats).set(current.id, next);
+      await this.persistCheats(romPath, token, rules);
       return next;
     });
   }
 
   removeCheat(id: number): Promise<boolean> {
+    const { token, romPath } = this;
     return this.withCheatLock(async () => {
-      const ok = this.cheats.delete(Number(id));
-      if (ok) await this.persistCheats();
-      return ok;
+      if (!romPath || !this.cheatReady || token !== this.token) return false;
+      const rules = new Map(this.cheats);
+      if (!rules.delete(Number(id))) return false;
+      await this.persistCheats(romPath, token, rules);
+      return true;
     });
   }
 }

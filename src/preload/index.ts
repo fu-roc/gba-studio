@@ -13,6 +13,7 @@ function on<T>(channel: string): (cb: (payload: T) => void) => () => void {
 const api: ToolApi = {
   onFrame: on('frame'),
   onAudio: on('audio'),
+  onAudioReset: on('audio-reset'),
   onMemory: on('memory'),
   onRomOpened: on('rom-opened'),
   onEmuClosed: on('emu-closed'),
@@ -48,11 +49,17 @@ const api: ToolApi = {
 
   saveState: (slot: number) => ipcRenderer.invoke('save-state', slot),
   loadState: (slot: number) => ipcRenderer.invoke('load-state', slot),
+  hasQuickState: () => ipcRenderer.invoke('has-quick-state'),
+  saveQuickState: (romPath) => ipcRenderer.invoke('save-quick-state', romPath),
+  loadQuickState: (romPath) => ipcRenderer.invoke('load-quick-state', romPath),
   listStates: () => ipcRenderer.invoke('list-states'),
   exportState: (slot: number) => ipcRenderer.invoke('export-state', slot),
   importState: (slot: number) => ipcRenderer.invoke('import-state', slot),
   exportSram: () => ipcRenderer.invoke('export-sram'),
   saveSram: () => ipcRenderer.invoke('save-sram'),
+  startSaveSync: (direction, slot) => ipcRenderer.invoke('start-save-sync', direction, slot),
+  getSaveSyncStatus: () => ipcRenderer.invoke('get-save-sync-status'),
+  stopSaveSync: () => ipcRenderer.invoke('stop-save-sync'),
 
   readMemory: (address: number) => ipcRenderer.invoke('read-memory', address),
   writeMemory: (address: number, value: number) => ipcRenderer.invoke('write-memory', address, value),

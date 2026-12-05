@@ -73,7 +73,7 @@ export interface SlotInfo {
   mtime: number;
 }
 
-/** 金手指规则。地址只对特定游戏有意义，所以每条规则归属一个游戏（按 gameCode） */
+/** 金手指规则按 ROM 路径隔离，旧规则可能只有 gameCode。 */
 export type CheatWidth = 8 | 16 | 32;
 export interface CheatRule {
   id: number;
@@ -83,9 +83,10 @@ export interface CheatRule {
   value: number;
   enabled: boolean;
   gameCode?: string;
+  romPath?: string;
 }
-export type CheatInput = Omit<CheatRule, 'id'> & { id?: number };
-export type CheatPatch = Partial<Omit<CheatRule, 'id'>>;
+export type CheatInput = Omit<CheatRule, 'id' | 'gameCode' | 'romPath'>;
+export type CheatPatch = Partial<CheatInput>;
 
 /** 主题模式：system 跟随系统深浅色，light / dark 手动锁死 */
 export type ThemeMode = 'system' | 'light' | 'dark';
@@ -100,6 +101,8 @@ export interface ThemeState {
 export interface AppSettings {
   language: 'zh-CN' | 'en-US';
   volume: number;
+  fastForwardVolume: number;
+  muteHighSpeed: boolean;
   muted: boolean;
   speed: number;
   /** 长按空格的临时倍速（1–16 的整数），松开空格立刻恢复原来的速度 */
@@ -119,6 +122,8 @@ export interface AppSettings {
 export const DEFAULT_SETTINGS: AppSettings = {
   language: 'zh-CN',
   volume: 0.7,
+  fastForwardVolume: 0.5,
+  muteHighSpeed: true,
   muted: false,
   speed: 1,
   boostSpeed: 8,
@@ -152,7 +157,7 @@ export interface LaunchState {
   library: LibraryRom[];
 }
 
-/** 更新状态。unavailable：当前构建不支持自更新（便携版没有更新清单，开发版未打包） */
+/** 更新状态。unavailable：开发版或缺少更新清单。 */
 export interface UpdateState {
   status: 'idle' | 'checking' | 'available' | 'not-available' | 'downloading' | 'downloaded' | 'error' | 'unavailable';
   version?: string;
@@ -161,13 +166,22 @@ export interface UpdateState {
 }
 
 /** 主进程主动发给界面的提示；取值是渲染层 i18n 的 key */
-export type NoticeKey = 'save.batteryImported' | 'save.batteryCorrupt' | 'save.writeFail';
+export type NoticeKey = 'save.batteryImported' | 'save.batteryCorrupt' | 'save.writeFail' | 'cheat.migrated' | 'cheat.writeFail';
 
 /** 渲染层通过 preload 暴露的 API */
+export type SaveSyncDirection = 'phone' | 'desktop';
+export type SaveSyncStatus =
+  | { state: 'waiting'; direction: SaveSyncDirection; slot?: number; endpoints: { name: string; code: string }[] }
+  | { state: 'idle' | 'complete' | 'error' | 'missing' | 'no-network' | 'expired' };
+
 export interface ToolApi {
+  startSaveSync(direction: SaveSyncDirection, slot?: number): Promise<SaveSyncStatus>;
+  getSaveSyncStatus(): Promise<SaveSyncStatus>;
+  stopSaveSync(): Promise<void>;
   // 事件订阅
   onFrame(cb: (p: FramePacket) => void): () => void;
   onAudio(cb: (p: AudioPacket) => void): () => void;
+  onAudioReset(cb: (p: null) => void): () => void;
   onMemory(cb: (p: MemoryPacket) => void): () => void;
   onRomOpened(cb: (p: RomInfo) => void): () => void;
   onEmuClosed(cb: (p: null) => void): () => void;
@@ -207,9 +221,13 @@ export interface ToolApi {
   // 存档
   saveState(slot: number): Promise<boolean>;
   loadState(slot: number): Promise<boolean>;
+  hasQuickState(): Promise<boolean>;
+  saveQuickState(romPath: string): Promise<boolean>;
+  loadQuickState(romPath: string): Promise<boolean>;
   listStates(): Promise<SlotInfo[]>;
   exportState(slot: number): Promise<boolean>;
-  importState(slot: number): Promise<boolean>;
+  /** 取消文件选择或覆盖时返回 null。 */
+  importState(slot: number): Promise<boolean | null>;
   exportSram(): Promise<string | null>;
   /** 弹原生保存对话框把 SRAM 写成 .sav；取消或未加载时返回 false */
   saveSram(): Promise<boolean>;
@@ -227,7 +245,7 @@ export interface ToolApi {
   // 设置
   getSettings(): Promise<AppSettings>;
   setSettings(patch: Partial<AppSettings>): Promise<AppSettings>;
-  getDataDir(): Promise<{ path: string; portable: boolean }>;
+  getDataDir(): Promise<{ path: string }>;
 
   // 更新与日志
   checkUpdates(): Promise<UpdateState>;

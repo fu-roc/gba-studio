@@ -6,9 +6,12 @@ const S = ({ children, size = 18, className, fill, stroke }: IconProps & {
   children: React.ReactNode; fill?: string; stroke?: string;
 }) => (
   <svg viewBox="0 0 24 24" width={size} height={size} fill={fill ?? 'none'} stroke={stroke ?? 'currentColor'}
-    strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" className={className}>{children}</svg>
+    strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" className={className} aria-hidden="true">{children}</svg>
 );
 
+export const IconLibrary = (p: IconProps) => <S {...p}><rect x="3.5" y="4" width="4" height="16" rx="1"/><rect x="10" y="4" width="4" height="16" rx="1"/><path d="m16 5 3-1 4 15-4 1z"/></S>;
+export const IconSearch = (p: IconProps) => <S {...p}><circle cx="10.5" cy="10.5" r="5.5"/><path d="m15 15 4.5 4.5"/></S>;
+export const IconCartridge = (p: IconProps) => <S {...p}><path d="M5 3h12l3 3v14a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1Z"/><rect x="8" y="7" width="8" height="6" rx="1"/><path d="M8 17h8"/></S>;
 export const IconGame = (p: IconProps) => <S {...p}><rect x="3" y="6" width="18" height="12" rx="2"/><path d="M7 18v2m10-2v2"/><circle cx="8.5" cy="12" r="0.6" fill="currentColor"/><circle cx="15.5" cy="12" r="0.6" fill="currentColor"/></S>;
 export const IconControl = (p: IconProps) => <S {...p}><path d="M4 7h16M4 12h16M4 17h16"/></S>;
 export const IconSave = (p: IconProps) => <S {...p}><path d="M5 4h11l3 3v13H5z"/><path d="M8 4v5h8V4M8 20v-6h8v6"/></S>;
