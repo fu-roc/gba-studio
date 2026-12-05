@@ -1,47 +1,83 @@
-# GBA Studio
+<h1 align="center">GBA Studio</h1>
 
-GBA Studio 是一款开源的 Windows 模拟器，支持 **Game Boy Advance、Game Boy 和 Game Boy Color**。打开游戏文件即可开始游玩，随时保存进度，也能把 GBA 存档同步到 Android，在手机上接着玩。
+<p align="center">
+  <strong>适用于 Windows 的开源 Game Boy 模拟器</strong><br>
+  Game Boy Advance · Game Boy · Game Boy Color
+</p>
 
-[**下载 Windows x64 安装包（v1.0.2）**](https://github.com/fu-roc/gba-studio/releases/download/v1.0.2/GBA-Studio-1.0.2-x64.exe) · [查看最新发布](https://github.com/fu-roc/gba-studio/releases/latest) · [Android 版](#android-版)
+<p align="center">
+  <a href="https://github.com/fu-roc/gba-studio/releases/download/v1.0.2/GBA-Studio-1.0.2-x64.exe">
+    <img src="https://img.shields.io/badge/%E4%B8%8B%E8%BD%BD%20Windows%20x64%20%C2%B7%20v1.0.2-22523E?style=for-the-badge" alt="下载 GBA Studio v1.0.2 Windows x64 安装包">
+  </a>
+</p>
 
-![GBA Studio 的 Windows 游戏库，显示打开游戏、搜索、最近游玩和收藏入口](docs/screenshot.png)
+<p align="center">
+  <a href="#快速开始">快速开始</a> ·
+  <a href="https://github.com/fu-roc/gba-studio/releases/latest">查看最新发布</a> ·
+  <a href="#android-与存档同步">Android 与存档同步</a>
+</p>
 
-## 安装后怎么玩
+<p align="center">
+  <img src="docs/screenshot.png" width="960" alt="GBA Studio 游戏库，显示 GBA、Game Boy 和 Game Boy Color 示例条目以及收藏和搜索入口">
+</p>
 
-1. 运行下载的 `.exe` 安装包，按向导操作。
-2. 打开 GBA Studio，点「打开游戏」，选择你的 `.gba`、`.gb` 或 `.gbc` 文件。请准备你合法拥有的游戏文件。
-3. 用方向键移动，`Z` 是 A 键，`X` 是 B 键。
+## 快速开始
 
-当前安装包尚未签名，Windows 可能显示 SmartScreen 提示。[查看签名说明](docs/SIGNING.md)
+1. 下载 Windows x64 的 `.exe` 安装包，运行安装向导。
+2. 启动后点击「打开游戏」，选择你合法拥有的 `.gba`、`.gb` 或 `.gbc` 游戏文件。安装包仅包含模拟器。
+3. 用方向键移动，<kbd>Z</kbd> 和 <kbd>X</kbd> 对应 A 和 B。键位可在「按键与画面」中修改。
 
-## 游玩功能
+当前安装包为未签名构建，Windows 可能显示 SmartScreen 提示。[签名与安装说明](docs/SIGNING.md)
 
-- **从游戏库继续玩**。按名称搜索、收藏常玩的游戏，或让应用启动时自动打开上次玩的游戏。
-- **给关键时刻留一份存档**。快速槽和 8 个手动槽位各自独立。手动存档支持导入和导出，覆盖已有槽位前会询问确认。
-- **加快重复的操作**。最高支持 16× 快进，可调整长按倍率和快进音量。
-- **按自己的习惯游玩**。在「按键与画面」里重设键位或切换画面滤镜，也可以使用物理手柄和屏幕虚拟手柄。
+## 游玩体验
 
-| 常用操作 | 快捷键 |
+| 功能 | 可用操作 |
 | --- | --- |
-| 快速存档 / 快速读档 | `F5` / `F8` |
-| 暂停或继续 | 短按空格 |
-| 临时快进 | 长按空格，松开恢复原速 |
-| 进入 / 退出全屏 | `F11` / `Esc` |
+| 游戏 | 在游戏库搜索和收藏游戏，可在启动时自动打开上次游玩的游戏 |
+| 存档 | 独立快捷槽、8 个手动存档槽、导入和导出，覆盖已有手动槽位前确认 |
+| 快进 | 最高 16× 快进，支持设置临时快进倍率和快进音量 |
+| 操控 | 自定义键位，支持物理和虚拟手柄、全屏以及像素化 / 平滑滤镜 |
 
-[完整用户指南](docs/USER_GUIDE.md)
+<details>
+<summary>查看常用快捷键</summary>
 
-## Android 版
+| 操作 | 默认快捷键 |
+| --- | --- |
+| 快速存档 / 快速读档 | <kbd>F5</kbd> / <kbd>F8</kbd> |
+| 暂停 / 继续 | 短按 <kbd>Space</kbd> |
+| 临时快进 | 长按 <kbd>Space</kbd>，松开恢复原速 |
+| 全屏 / 退出全屏 | <kbd>F11</kbd> / <kbd>Esc</kbd> |
 
-Android 版支持横竖屏和可自定义的触控布局，可从源码构建 APK。GitHub Releases 提供 Windows 安装包。[Android 构建与安装说明](android/README.md)
+</details>
 
-Windows 和 Android 连上同一 Wi-Fi 后，在电脑的「游戏存档」里选择同步方向，再用 Android 扫码。两台设备需要使用同一份 GBA 游戏文件。[同步游戏内存档](docs/USER_GUIDE.md#同步游戏内存档) · [同步即时存档槽](docs/USER_GUIDE.md#同步即时存档槽)
+## Android 与存档同步
 
-## 存档与反馈
+Android 版支持横屏和竖屏，可分别调整触控按键布局。APK 可从源码构建。[Android 构建与安装说明](android/README.md)
 
-Windows 存档和设置保存在 `%APPDATA%\GBA Studio`，安装版支持从 GitHub Releases 获取更新。若从旧便携版迁移，可退出应用并备份两边的文件，再将原 `data/` 中需要的文件复制到这个目录。迁移时请保留原 ROM 路径以便匹配存档。
+在电脑和手机上使用同一份 GBA 游戏文件，连接同一 Wi-Fi 后，可从电脑的「游戏存档」发起扫码同步。两个方向均支持游戏内存档和即时存档槽。[游戏内存档同步](docs/USER_GUIDE.md#同步游戏内存档) · [即时存档同步](docs/USER_GUIDE.md#同步即时存档槽)
 
-使用中遇到问题，欢迎附上系统版本、应用版本和复现步骤提交反馈。[GitHub Issues](https://github.com/fu-roc/gba-studio/issues)
+## 帮助与开发
 
-## 源码与许可证
+[用户指南](docs/USER_GUIDE.md) · [提交问题](https://github.com/fu-roc/gba-studio/issues) · [开发指南](docs/CONTRIBUTING.md) · [发布流程](docs/RELEASE.md)
 
-桌面端使用 Electron、React 和 TypeScript，模拟核心由 mGBA 提供。项目采用 MIT 许可证，mGBA 采用 MPL-2.0。[开发指南](docs/CONTRIBUTING.md) · [发布流程](docs/RELEASE.md) · [许可证](LICENSE)
+<details>
+<summary>存档位置与旧便携版迁移</summary>
+
+Windows 的存档和设置保存在 `%APPDATA%\GBA Studio`。从旧便携版迁移时，退出应用并备份两边的文件，再将旧版 `data/` 中需要的文件复制到该目录。请保留原 ROM 路径以便匹配存档。
+
+</details>
+
+<details>
+<summary>从源码运行 Windows 版</summary>
+
+需要 Windows 和 Node.js 22.12 或更高版本。在仓库根目录运行以下命令。
+
+```powershell
+npm ci
+npm run build
+npm start
+```
+
+</details>
+
+GBA Studio 使用 MIT 许可证，模拟核心 mGBA 使用 MPL-2.0。[许可证](LICENSE)
