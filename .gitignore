@@ -36,8 +36,7 @@ Thumbs.db
 /data/
 portable
 
-# 文档与测试
-/docs/
+# 测试
 /tests/
 
 # 评审 / 调试留下的临时目录
