@@ -28,4 +28,6 @@ data class GameEntity(
     val lastPlayedAt: Long? = null,
     @ColumnInfo(name = "pendingDelete")
     val pendingDelete: Boolean = false,
+    @ColumnInfo(name = "isFavorite", defaultValue = "0")
+    val isFavorite: Boolean = false,
 )

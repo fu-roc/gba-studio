@@ -23,11 +23,14 @@ class EmulatorSurfaceView(context: Context) : SurfaceView(context), SurfaceHolde
     private var onSurfaceLost: ((Surface) -> Unit)? = null
     private var onMask: ((Int) -> Unit)? = null
 
-    /** Buttons currently held on the pad, merged across sticks and keys. */
-    private var padMask = 0
+    /** Buttons currently held on the pad, merged across keys, sticks, and hat D-pad. */
+    private var keyMask = 0
+    private var axisMask = 0
 
     private val stickX = Axis()
     private val stickY = Axis()
+    private val hatX = Axis()
+    private val hatY = Axis()
     private val triggerL = Axis()
     private val triggerR = Axis()
 
@@ -38,12 +41,6 @@ class EmulatorSurfaceView(context: Context) : SurfaceView(context), SurfaceHolde
         keepScreenOn = true
     }
 
-    /**
-     * The Surface the native side currently owns, or null when nothing is
-     * handed off. Comparing the instance (rather than a boolean) keeps the
-     * handoff exactly once per Surface even though [surfaceCreated] can fire
-     * before Compose calls [bind] with the callbacks.
-     */
     private var handedSurface: Surface? = null
 
     fun bind(
@@ -54,10 +51,6 @@ class EmulatorSurfaceView(context: Context) : SurfaceView(context), SurfaceHolde
         onSurfaceReady = onReady
         onSurfaceLost = onLost
         onMask = onMaskChanged
-        // Compose re-runs this on every recomposition; the handoff itself must
-        // happen once per Surface, not once per frame of the caller's state.
-        // surfaceCreated may already have run while these callbacks were still
-        // null, so a pending Surface is attached here rather than dropped.
         val surface = holder.surface
         if (surface.isValid && surface !== handedSurface) handOff(surface)
     }
@@ -74,13 +67,7 @@ class EmulatorSurfaceView(context: Context) : SurfaceView(context), SurfaceHolde
     }
 
     private fun handOff(surface: Surface) {
-        // surfaceCreated can run before Compose binds its callbacks. Leaving
-        // handedSurface untouched lets bind()/surfaceChanged() retry later
-        // instead of silently dropping the only handoff this Surface gets.
-        val ready = onSurfaceReady
-        if (ready == null) {
-            return
-        }
+        val ready = onSurfaceReady ?: return
         if (handedSurface === surface) return
         handedSurface = surface
         ready(surface)
@@ -91,7 +78,6 @@ class EmulatorSurfaceView(context: Context) : SurfaceView(context), SurfaceHolde
     }
 
     override fun surfaceChanged(h: SurfaceHolder, format: Int, width: Int, height: Int) {
-        // Covers the case where surfaceCreated ran while unbound.
         if (h.surface.isValid) handOff(h.surface)
     }
 
@@ -105,16 +91,17 @@ class EmulatorSurfaceView(context: Context) : SurfaceView(context), SurfaceHolde
         if (hasWindowFocus) {
             requestFocus()
         } else {
-            // A pad disconnected while we were unfocused would otherwise stay
-            // stuck down forever.
             resetPad()
         }
     }
 
     private fun resetPad() {
-        padMask = 0
+        keyMask = 0
+        axisMask = 0
         stickX.reset()
         stickY.reset()
+        hatX.reset()
+        hatY.reset()
         triggerL.reset()
         triggerR.reset()
         onMask?.invoke(0)
@@ -123,14 +110,18 @@ class EmulatorSurfaceView(context: Context) : SurfaceView(context), SurfaceHolde
     override fun onKeyDown(keyCode: Int, event: KeyEvent): Boolean {
         val bit = keyBit(keyCode)
         if (bit == 0) return super.onKeyDown(keyCode, event)
-        if (event.repeatCount == 0) updateMask(padMask or bit)
+        if (event.repeatCount == 0) {
+            keyMask = keyMask or bit
+            emitMask()
+        }
         return true
     }
 
     override fun onKeyUp(keyCode: Int, event: KeyEvent): Boolean {
         val bit = keyBit(keyCode)
         if (bit == 0) return super.onKeyUp(keyCode, event)
-        updateMask(padMask and bit.inv())
+        keyMask = keyMask and bit.inv()
+        emitMask()
         return true
     }
 
@@ -144,31 +135,36 @@ class EmulatorSurfaceView(context: Context) : SurfaceView(context), SurfaceHolde
         var changed = false
         changed = stickX.update(event.getAxisValue(MotionEvent.AXIS_X)) or changed
         changed = stickY.update(event.getAxisValue(MotionEvent.AXIS_Y)) or changed
-        // L2/R2 are analog on most pads and report through BRAKE/GAS; the
-        // digital L1/R1 path arrives as key events instead.
-        changed = triggerL.update(event.getAxisValue(MotionEvent.AXIS_BRAKE)) or changed
-        changed = triggerR.update(event.getAxisValue(MotionEvent.AXIS_GAS)) or changed
+        // Most Bluetooth/USB controllers report the D-pad via HAT_X / HAT_Y.
+        changed = hatX.update(event.getAxisValue(MotionEvent.AXIS_HAT_X)) or changed
+        changed = hatY.update(event.getAxisValue(MotionEvent.AXIS_HAT_Y)) or changed
+        // L2/R2 analog triggers report through BRAKE/GAS or LTRIGGER/RTRIGGER.
+        val leftTrig = maxOf(
+            event.getAxisValue(MotionEvent.AXIS_BRAKE),
+            event.getAxisValue(MotionEvent.AXIS_LTRIGGER),
+        )
+        val rightTrig = maxOf(
+            event.getAxisValue(MotionEvent.AXIS_GAS),
+            event.getAxisValue(MotionEvent.AXIS_RTRIGGER),
+        )
+        changed = triggerL.update(leftTrig) or changed
+        changed = triggerR.update(rightTrig) or changed
         if (!changed) return super.onGenericMotionEvent(event)
 
-        var mask = padMask
-        mask = applyAxis(mask, InputMask.LEFT, InputMask.RIGHT, stickX)
-        mask = applyAxis(mask, InputMask.UP, InputMask.DOWN, stickY)
-        mask = applyAxis(mask, 0, InputMask.L, triggerL)
-        mask = applyAxis(mask, 0, InputMask.R, triggerR)
-        updateMask(mask)
+        var nextAxis = 0
+        if (stickX.negative || hatX.negative) nextAxis = nextAxis or InputMask.LEFT
+        if (stickX.positive || hatX.positive) nextAxis = nextAxis or InputMask.RIGHT
+        if (stickY.negative || hatY.negative) nextAxis = nextAxis or InputMask.UP
+        if (stickY.positive || hatY.positive) nextAxis = nextAxis or InputMask.DOWN
+        if (triggerL.positive) nextAxis = nextAxis or InputMask.L
+        if (triggerR.positive) nextAxis = nextAxis or InputMask.R
+        axisMask = nextAxis
+        emitMask()
         return true
     }
 
-    private fun applyAxis(mask: Int, negative: Int, positive: Int, axis: Axis): Int {
-        var result = mask
-        if (negative != 0) result = if (axis.negative) result or negative else result and negative.inv()
-        if (positive != 0) result = if (axis.positive) result or positive else result and positive.inv()
-        return result
-    }
-
-    private fun updateMask(next: Int) {
-        val normalized = InputMask.normalize(next)
-        padMask = normalized
+    private fun emitMask() {
+        val normalized = InputMask.normalize(keyMask or axisMask)
         onMask?.invoke(normalized)
     }
 
@@ -183,7 +179,6 @@ class EmulatorSurfaceView(context: Context) : SurfaceView(context), SurfaceHolde
         KeyEvent.KEYCODE_BUTTON_R2 -> InputMask.R
         KeyEvent.KEYCODE_BUTTON_SELECT -> InputMask.SELECT
         KeyEvent.KEYCODE_BUTTON_START -> InputMask.START
-        KeyEvent.KEYCODE_BACK -> InputMask.SELECT
         KeyEvent.KEYCODE_DPAD_LEFT -> InputMask.LEFT
         KeyEvent.KEYCODE_DPAD_RIGHT -> InputMask.RIGHT
         KeyEvent.KEYCODE_DPAD_UP -> InputMask.UP
@@ -192,9 +187,8 @@ class EmulatorSurfaceView(context: Context) : SurfaceView(context), SurfaceHolde
     }
 
     /**
-     * One analog axis with the hysteresis the design asks for: it engages past
-     * 0.60 and only releases below 0.40, so a stick resting near the edge cannot
-     * chatter.
+     * One analog axis with hysteresis: engages past 0.60 and only releases
+     * below 0.40, so a stick resting near the edge cannot chatter.
      */
     private class Axis {
         var positive = false

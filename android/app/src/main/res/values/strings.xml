@@ -3,16 +3,28 @@
     <string name="app_name">GBA Studio</string>
 
     <string name="library_import">Import ROM</string>
-    <string name="library_recent">Recently played</string>
+    <string name="library_recent">Continue playing</string>
     <string name="library_all">All games</string>
     <string name="library_count_and_size">%1$d games · %2$s</string>
     <string name="library_continue">Continue</string>
     <string name="library_last_played">Last played %1$s</string>
     <string name="library_formats">.gba · .gb · .gbc</string>
     <string name="library_importing">Importing…</string>
+    <string name="library_importing_batch">Importing %1$d / %2$d…</string>
     <string name="library_never_played">Never played</string>
-    <string name="library_empty_title">No games yet</string>
-    <string name="library_empty_body">Import a .gba, .gb or .gbc file to start playing. Your ROMs stay on this device.</string>
+    <string name="library_empty_title">What would you like to play?</string>
+    <string name="library_empty_body">Import .gba, .gb, or .gbc ROM files to build your shelf. Everything stays privately on this device.</string>
+    <string name="library_empty_filtered_title">No matching games</string>
+    <string name="library_empty_filtered_body">Try clearing the search query or switching to another filter.</string>
+    <string name="library_search_hint">Search games…</string>
+    <string name="library_search_clear">Clear search</string>
+    <string name="library_filter_all">All</string>
+    <string name="library_filter_favorites">Favorites</string>
+    <string name="library_favorite_add">Add to favorites</string>
+    <string name="library_favorite_remove">Remove from favorites</string>
+    <string name="library_rename">Rename</string>
+    <string name="library_rename_title">Rename game</string>
+    <string name="library_rename_label">Display name</string>
     <string name="library_delete_title">Remove game?</string>
     <string name="library_delete_body">%1$s and its save files will be deleted from this device.</string>
 
@@ -23,10 +35,13 @@
     <string name="import_error_unreadable">That file could not be read.</string>
     <string name="import_already_present">That game is already in your library.</string>
     <string name="import_done">Game imported.</string>
+    <string name="import_batch_done">Imported %1$d games.</string>
+    <string name="import_batch_partial">Imported %1$d games (%2$d skipped or failed).</string>
     <string name="import_title">Import</string>
 
     <string name="action_delete">Delete</string>
     <string name="action_cancel">Cancel</string>
+    <string name="action_save">Save</string>
     <string name="action_ok">OK</string>
     <string name="action_close">Close</string>
     <string name="action_back">Back</string>
@@ -54,6 +69,8 @@
     <string name="menu_overwrite_action">Overwrite</string>
     <string name="menu_resume">Resume</string>
     <string name="menu_exit">Exit</string>
+    <string name="hud_speed_toggle">Cycle playback speed</string>
+    <string name="hud_mute_toggle">Toggle sound</string>
 
     <string name="notice_state_saved">State saved.</string>
     <string name="notice_state_loaded">State loaded.</string>
@@ -62,10 +79,22 @@
     <string name="notice_battery_failed">Could not write the save file.</string>
 
     <string name="settings_title">Settings</string>
+    <string name="settings_section_appearance">Appearance &amp; Language</string>
+    <string name="settings_section_controls">Controls &amp; Haptics</string>
+    <string name="settings_section_audio">Audio &amp; Speed</string>
+    <string name="settings_section_about">About</string>
+    <string name="settings_theme">Theme</string>
+    <string name="theme_system">System</string>
+    <string name="theme_light">Light</string>
+    <string name="theme_dark">Dark</string>
     <string name="settings_language">Language</string>
     <string name="language_system">Follow system</string>
     <string name="language_zh">简体中文</string>
     <string name="language_en">English</string>
+    <string name="settings_control_opacity">Default button opacity</string>
+    <string name="settings_about_core">Powered by mGBA &amp; Oboe · Offline handheld emulator</string>
+    <string name="settings_version">Version %1$s</string>
+
     <string name="battery_import">Import GBA save</string>
     <string name="battery_export">Export GBA save</string>
     <string name="battery_import_confirm">Import the selected save for %1$s? The previous save is kept as a backup if replaced.</string>
@@ -116,8 +145,10 @@
     <string name="layout_edit">Edit layout</string>
     <string name="layout_landscape">Landscape layout</string>
     <string name="layout_portrait">Portrait layout</string>
-    <string name="layout_drag">Drag the buttons to move them.</string>
-    <string name="layout_screen_size">Screen size: %1$d%%</string>
+    <string name="layout_drag">Drag controls to reposition them.</string>
+    <string name="layout_screen_size">Screen %1$d%%</string>
+    <string name="layout_control_scale">Buttons %1$d%%</string>
+    <string name="layout_control_opacity">Opacity %1$d%%</string>
     <string name="layout_reset">Reset</string>
     <string name="layout_save">Save layout</string>
     <string name="settings_fast_forward_volume">Fast-forward volume</string>

@@ -9,6 +9,7 @@ data class Game(
     val platform: String,
     val sizeBytes: Long,
     val lastPlayedAt: Long?,
+    val isFavorite: Boolean = false,
 )
 
 class GameRepository(
@@ -25,6 +26,17 @@ class GameRepository(
 
     suspend fun markPlayed(sha: String) {
         dao.markPlayed(sha, System.currentTimeMillis())
+    }
+
+    suspend fun setFavorite(sha: String, favorite: Boolean) {
+        dao.setFavorite(sha, favorite)
+    }
+
+    suspend fun rename(sha: String, newName: String) {
+        val trimmed = newName.trim()
+        if (trimmed.isNotEmpty()) {
+            dao.rename(sha, trimmed)
+        }
     }
 
     /**
@@ -61,5 +73,6 @@ class GameRepository(
         platform = platform,
         sizeBytes = sizeBytes,
         lastPlayedAt = lastPlayedAt,
+        isFavorite = isFavorite,
     )
 }

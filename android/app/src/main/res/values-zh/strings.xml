@@ -3,16 +3,28 @@
     <string name="app_name">GBA Studio</string>
 
     <string name="library_import">导入 ROM</string>
-    <string name="library_recent">最近游玩</string>
+    <string name="library_recent">继续游玩</string>
     <string name="library_all">全部游戏</string>
     <string name="library_count_and_size">%1$d 款游戏 · %2$s</string>
     <string name="library_continue">继续游玩</string>
     <string name="library_last_played">上次游玩 %1$s</string>
     <string name="library_formats">.gba · .gb · .gbc</string>
     <string name="library_importing">正在导入…</string>
+    <string name="library_importing_batch">正在导入 %1$d / %2$d…</string>
     <string name="library_never_played">从未游玩</string>
-    <string name="library_empty_title">还没有游戏</string>
-    <string name="library_empty_body">导入 .gba、.gb 或 .gbc 文件即可开始。ROM 只保存在本机。</string>
+    <string name="library_empty_title">想玩点什么？</string>
+    <string name="library_empty_body">导入 .gba、.gb 或 .gbc 游戏文件即可开始游玩，ROM 仅保存在本机。</string>
+    <string name="library_empty_filtered_title">没有匹配的游戏</string>
+    <string name="library_empty_filtered_body">试试清空搜索关键词或切换到其他分类。</string>
+    <string name="library_search_hint">搜索游戏…</string>
+    <string name="library_search_clear">清空搜索</string>
+    <string name="library_filter_all">全部</string>
+    <string name="library_filter_favorites">收藏</string>
+    <string name="library_favorite_add">加入收藏</string>
+    <string name="library_favorite_remove">取消收藏</string>
+    <string name="library_rename">重命名</string>
+    <string name="library_rename_title">重命名游戏</string>
+    <string name="library_rename_label">显示名称</string>
     <string name="library_delete_title">删除游戏？</string>
     <string name="library_delete_body">将从本机删除 %1$s 及其存档文件。</string>
 
@@ -23,10 +35,13 @@
     <string name="import_error_unreadable">无法读取该文件。</string>
     <string name="import_already_present">该游戏已在游戏库中。</string>
     <string name="import_done">导入完成。</string>
+    <string name="import_batch_done">已导入 %1$d 款游戏。</string>
+    <string name="import_batch_partial">已导入 %1$d 款游戏（%2$d 个跳过或失败）。</string>
     <string name="import_title">导入</string>
 
     <string name="action_delete">删除</string>
     <string name="action_cancel">取消</string>
+    <string name="action_save">保存</string>
     <string name="action_ok">好</string>
     <string name="action_close">关闭</string>
     <string name="action_back">返回</string>
@@ -46,7 +61,7 @@
     <string name="menu_unmute">开启声音</string>
     <string name="menu_slots">即时存档</string>
     <string name="menu_slot">存档位 %1$d</string>
-    <string name="menu_slot_empty">空</string>
+    <string name="menu_slot_empty">空槽位</string>
     <string name="menu_slot_save">保存</string>
     <string name="menu_slot_load">读取</string>
     <string name="menu_overwrite_title">覆盖这个存档位？</string>
@@ -54,6 +69,8 @@
     <string name="menu_overwrite_action">覆盖</string>
     <string name="menu_resume">继续游戏</string>
     <string name="menu_exit">退出</string>
+    <string name="hud_speed_toggle">切换游戏倍速</string>
+    <string name="hud_mute_toggle">切换静音</string>
 
     <string name="notice_state_saved">已保存。</string>
     <string name="notice_state_loaded">已读取。</string>
@@ -62,10 +79,22 @@
     <string name="notice_battery_failed">存档文件写入失败。</string>
 
     <string name="settings_title">设置</string>
-    <string name="settings_language">语言</string>
+    <string name="settings_section_appearance">外观与语言</string>
+    <string name="settings_section_controls">操控与反馈</string>
+    <string name="settings_section_audio">音频与倍速</string>
+    <string name="settings_section_about">关于</string>
+    <string name="settings_theme">主题外观</string>
+    <string name="theme_system">跟随系统</string>
+    <string name="theme_light">浅色</string>
+    <string name="theme_dark">深色</string>
+    <string name="settings_language">界面语言</string>
     <string name="language_system">跟随系统</string>
     <string name="language_zh">简体中文</string>
     <string name="language_en">English</string>
+    <string name="settings_control_opacity">默认按键透明度</string>
+    <string name="settings_about_core">基于 mGBA 与 Oboe 引擎 · 纯本地离线掌机模拟器</string>
+    <string name="settings_version">版本 %1$s</string>
+
     <string name="battery_import">导入 GBA 电池存档</string>
     <string name="battery_export">导出 GBA 电池存档</string>
     <string name="battery_import_confirm">将选中的存档导入 %1$s？如果替换现有存档，应用会保留一份备份。</string>
@@ -117,7 +146,9 @@
     <string name="layout_landscape">横屏布局</string>
     <string name="layout_portrait">竖屏布局</string>
     <string name="layout_drag">拖动按键可调整位置。</string>
-    <string name="layout_screen_size">画面大小 %1$d%%</string>
+    <string name="layout_screen_size">画面 %1$d%%</string>
+    <string name="layout_control_scale">按键 %1$d%%</string>
+    <string name="layout_control_opacity">透明 %1$d%%</string>
     <string name="layout_reset">恢复默认</string>
     <string name="layout_save">保存布局</string>
     <string name="settings_fast_forward_volume">快进音量</string>

@@ -2,31 +2,49 @@ package com.gbastudio.android.ui.theme
 
 import androidx.compose.ui.graphics.Color
 
-/** Brand colours shared by both schemes. */
-val Violet = Color(0xFF7C5CFF)
-val VioletBright = Color(0xFFA28CFF)
-val VioletDeep = Color(0xFF4326B8)
-val Mint = Color(0xFF37E0A6)
-val Amber = Color(0xFFFFC46B)
+/**
+ * Brand colours aligned with GBA Studio Desktop:
+ * warm paper + deep forest green in light mode,
+ * deep pine + soft sage mint in dark mode.
+ */
+val Forest = Color(0xFF22523E)
+val ForestDeep = Color(0xFF17382A)
+val Sage = Color(0xFFB9D8BD)
+val SageBright = Color(0xFFD1E8D3)
+val SageSoftLight = Color(0xFFE1EBDF)
+val SageSoftDark = Color(0xFF2B4134)
+val Emerald = Color(0xFF32724D)
+val AmberGold = Color(0xFFA56A1E)
+val AmberGlow = Color(0xFFF1C487)
+val Terracotta = Color(0xFFD47843)
 
-/** Dark scheme: the handheld look the desktop shell uses. */
-val Ink = Color(0xFF0B0C11)
-val InkSurface = Color(0xFF14161F)
-val InkRaised = Color(0xFF1C1F2B)
-val InkVariant = Color(0xFF262A38)
-val InkOutline = Color(0xFF2E3342)
-val Paper = Color(0xFFF2F1F8)
-val PaperDim = Color(0xFFA6AABF)
+/** Dark scheme: deep pine handheld studio palette. */
+val PineBg = Color(0xFF141B17)
+val PineSurface = Color(0xFF1C2520)
+val PineRaised = Color(0xFF232E28)
+val PineVariant = Color(0xFF2A362F)
+val PineOutline = Color(0xFF3A4940)
+val PineOutlineSubtle = Color(0xFF28342D)
+val MintPaper = Color(0xFFEDF2E9)
+val MintDim = Color(0xFFA6B6AA)
 
-/** Light scheme. */
-val Cloud = Color(0xFFF6F5FB)
-val CloudSurface = Color(0xFFFFFFFF)
-val CloudVariant = Color(0xFFEDEBF7)
-val CloudOutline = Color(0xFFE0DDEC)
-val SlateInk = Color(0xFF14151C)
-val SlateDim = Color(0xFF5A5D70)
+/** Light scheme: warm retro paper palette. */
+val PaperBg = Color(0xFFF7F6F0)
+val PaperSurface = Color(0xFFFFFEF9)
+val PaperMuted = Color(0xFFEFEEE6)
+val PaperVariant = Color(0xFFE9E8DF)
+val PaperOutline = Color(0xFFCBCDC0)
+val PaperOutlineSubtle = Color(0xFFDFDFD3)
+val ForestInk = Color(0xFF202C25)
+val MossDim = Color(0xFF526158)
 
-/** The game screen is always dark, whatever the system theme is. */
-val StageBlack = Color(0xFF05060A)
-val StageDeck = Color(0xFF0A0C12)
-val StageBezel = Color(0xFF10131C)
+/**
+ * The game stage is always dark, whatever the system theme is:
+ * a deep charcoal-pine surround lets the 3:2 screen pop cleanly.
+ */
+val StageBlack = Color(0xFF070A08)
+val StageDeck = Color(0xFF0E1411)
+val StageBezel = Color(0xFF151E19)
+val StageButtonFace = Color(0xFF1E2923)
+val StageButtonBorder = Color(0xFF324239)
+val StageAccent = Color(0xFF8FD1A4)

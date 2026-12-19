@@ -23,9 +23,13 @@ import kotlinx.coroutines.launch
 
 data class LibraryUiState(
     val importing: Boolean = false,
+    val importCurrent: Int = 0,
+    val importTotal: Int = 0,
+    val batchResult: Pair<Int, Int>? = null,
     val message: String? = null,
     val importFailure: ImportFailure? = null,
     val pendingDelete: Game? = null,
+    val pendingRename: Game? = null,
     val busy: Boolean = false,
     val pendingBatteryImport: Game? = null,
     val batteryNotice: Int? = null,
@@ -56,24 +60,101 @@ class LibraryViewModel(private val container: AppContainer) : ViewModel() {
         }
     }
 
-    fun importRom(uri: Uri) {
-        if (_uiState.value.importing || _uiState.value.busy) return
-        _uiState.value = _uiState.value.copy(importing = true, message = null, importFailure = null)
+    fun importRom(uri: Uri) = importRoms(listOf(uri))
+
+    fun importRoms(uris: List<Uri>) {
+        if (uris.isEmpty() || _uiState.value.importing || _uiState.value.busy) return
+        if (uris.size == 1) {
+            _uiState.value = _uiState.value.copy(
+                importing = true,
+                importCurrent = 1,
+                importTotal = 1,
+                batchResult = null,
+                message = null,
+                importFailure = null,
+            )
+            viewModelScope.launch {
+                when (val result = container.importer.import(uris.first())) {
+                    is ImportResult.Imported -> _uiState.value = _uiState.value.copy(
+                        importing = false,
+                        importCurrent = 0,
+                        importTotal = 0,
+                        message = if (result.alreadyPresent) "already_present" else "imported",
+                    )
+                    is ImportResult.Rejected -> _uiState.value = _uiState.value.copy(
+                        importing = false,
+                        importCurrent = 0,
+                        importTotal = 0,
+                        importFailure = result.reason,
+                    )
+                    is ImportResult.Failed -> _uiState.value = _uiState.value.copy(
+                        importing = false,
+                        importCurrent = 0,
+                        importTotal = 0,
+                        message = result.message,
+                    )
+                    ImportResult.Cancelled -> _uiState.value = _uiState.value.copy(
+                        importing = false,
+                        importCurrent = 0,
+                        importTotal = 0,
+                    )
+                }
+            }
+            return
+        }
+
+        _uiState.value = _uiState.value.copy(
+            importing = true,
+            importCurrent = 0,
+            importTotal = uris.size,
+            batchResult = null,
+            message = null,
+            importFailure = null,
+        )
         viewModelScope.launch {
-            when (val result = container.importer.import(uri)) {
-                is ImportResult.Imported -> _uiState.value = _uiState.value.copy(
-                    importing = false,
-                    message = if (result.alreadyPresent) "already_present" else "imported",
-                )
-                is ImportResult.Rejected -> _uiState.value = _uiState.value.copy(
-                    importing = false,
-                    importFailure = result.reason,
-                )
-                is ImportResult.Failed -> _uiState.value = _uiState.value.copy(
-                    importing = false,
-                    message = result.message,
-                )
-                ImportResult.Cancelled -> _uiState.value = _uiState.value.copy(importing = false)
+            var importedCount = 0
+            var skippedCount = 0
+            uris.forEachIndexed { index, uri ->
+                _uiState.value = _uiState.value.copy(importCurrent = index + 1)
+                when (val result = container.importer.import(uri)) {
+                    is ImportResult.Imported -> {
+                        if (result.alreadyPresent) skippedCount++ else importedCount++
+                    }
+                    else -> skippedCount++
+                }
+            }
+            _uiState.value = _uiState.value.copy(
+                importing = false,
+                importCurrent = 0,
+                importTotal = 0,
+                batchResult = importedCount to skippedCount,
+            )
+        }
+    }
+
+    fun toggleFavorite(game: Game) {
+        viewModelScope.launch {
+            container.gameRepository.setFavorite(game.sha256, !game.isFavorite)
+        }
+    }
+
+    fun requestRename(game: Game) {
+        if (!_uiState.value.busy && !_uiState.value.importing) {
+            _uiState.value = _uiState.value.copy(pendingRename = game)
+        }
+    }
+
+    fun cancelRename() {
+        _uiState.value = _uiState.value.copy(pendingRename = null)
+    }
+
+    fun confirmRename(newName: String) {
+        val game = _uiState.value.pendingRename ?: return
+        _uiState.value = _uiState.value.copy(pendingRename = null)
+        val trimmed = newName.trim()
+        if (trimmed.isNotEmpty() && trimmed != game.displayName) {
+            viewModelScope.launch {
+                container.gameRepository.rename(game.sha256, trimmed)
             }
         }
     }
@@ -294,7 +375,7 @@ class LibraryViewModel(private val container: AppContainer) : ViewModel() {
     }
 
     fun consumeMessage() {
-        _uiState.value = _uiState.value.copy(message = null, importFailure = null)
+        _uiState.value = _uiState.value.copy(message = null, importFailure = null, batchResult = null)
     }
 
     fun romPath(sha: String): String = container.storage.romFile(sha).absolutePath

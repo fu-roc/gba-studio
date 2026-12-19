@@ -8,7 +8,7 @@ import kotlinx.coroutines.flow.Flow
 
 @Dao
 interface GameDao {
-    @Query("SELECT * FROM games WHERE pendingDelete = 0 ORDER BY lastPlayedAt DESC, importedAt DESC")
+    @Query("SELECT * FROM games WHERE pendingDelete = 0 ORDER BY isFavorite DESC, lastPlayedAt DESC, importedAt DESC")
     fun observeLibrary(): Flow<List<GameEntity>>
 
     @Query("SELECT * FROM games WHERE pendingDelete = 0 AND lastPlayedAt IS NOT NULL ORDER BY lastPlayedAt DESC LIMIT 1")
@@ -28,6 +28,12 @@ interface GameDao {
 
     @Query("UPDATE games SET lastPlayedAt = :at WHERE romSha256 = :sha")
     suspend fun markPlayed(sha: String, at: Long)
+
+    @Query("UPDATE games SET isFavorite = :favorite WHERE romSha256 = :sha")
+    suspend fun setFavorite(sha: String, favorite: Boolean)
+
+    @Query("UPDATE games SET displayName = :displayName WHERE romSha256 = :sha")
+    suspend fun rename(sha: String, displayName: String)
 
     @Query("UPDATE games SET pendingDelete = :pending WHERE romSha256 = :sha")
     suspend fun setPendingDelete(sha: String, pending: Boolean)

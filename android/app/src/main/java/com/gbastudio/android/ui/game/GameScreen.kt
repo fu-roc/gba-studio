@@ -1,25 +1,20 @@
 package com.gbastudio.android.ui.game
 
-import androidx.activity.compose.rememberLauncherForActivityResult
-import com.journeyapps.barcodescanner.ScanContract
-import com.journeyapps.barcodescanner.ScanOptions
-
-import androidx.activity.compose.BackHandler
-import androidx.compose.runtime.saveable.rememberSaveable
-
+import android.app.Activity
 import android.content.Context
+import android.content.ContextWrapper
 import android.media.AudioManager
+import android.view.HapticFeedbackConstants
 import android.view.ViewGroup
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
-import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -33,12 +28,19 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.VolumeOff
+import androidx.compose.material.icons.automirrored.filled.VolumeUp
+import androidx.compose.material.icons.filled.FastForward
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Sync
+import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
@@ -60,31 +62,34 @@ import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.input.pointer.PointerId
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
-import android.view.HapticFeedbackConstants
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
-import java.text.SimpleDateFormat
-import java.util.Locale
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.gbastudio.android.AppContainer
@@ -94,15 +99,32 @@ import com.gbastudio.android.session.SessionState
 import com.gbastudio.android.ui.theme.GbaStageTheme
 import com.gbastudio.android.ui.theme.StageBezel
 import com.gbastudio.android.ui.theme.StageBlack
+import com.gbastudio.android.ui.theme.StageButtonBorder
+import com.gbastudio.android.ui.theme.StageButtonFace
 import com.gbastudio.android.ui.theme.StageDeck
+import com.gbastudio.android.ui.theme.Terracotta
+import com.journeyapps.barcodescanner.ScanContract
+import com.journeyapps.barcodescanner.ScanOptions
 import kotlinx.coroutines.delay
 import java.text.DateFormat
+import java.text.SimpleDateFormat
 import java.util.Date
+import java.util.Locale
 import kotlin.math.roundToInt
+
+private fun Context.findActivity(): Activity? {
+    var ctx = this
+    while (ctx is ContextWrapper) {
+        if (ctx is Activity) return ctx
+        ctx = ctx.baseContext
+    }
+    return null
+}
 
 @Composable
 fun GameRoute(
     buttonVibration: Boolean,
+    defaultControlOpacity: Float,
     container: AppContainer,
     sha256: String,
     onExit: () -> Unit,
@@ -126,16 +148,31 @@ fun GameRoute(
     }
 
     val context = LocalContext.current
+    val view = LocalView.current
+
+    // Enter immersive fullscreen while playing and restore system bars on leave.
+    DisposableEffect(view) {
+        val window = context.findActivity()?.window
+        val controller = window?.let { WindowCompat.getInsetsController(it, view) }
+        controller?.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+        controller?.hide(WindowInsetsCompat.Type.systemBars())
+        onDispose {
+            controller?.show(WindowInsetsCompat.Type.systemBars())
+        }
+    }
+
     DisposableEffect(Unit) {
         val audio = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
         val listener = AudioManager.OnAudioFocusChangeListener { focused ->
             viewModel.setAudioFocus(focused == AudioManager.AUDIOFOCUS_GAIN)
         }
         val request = android.media.AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
-            .setAudioAttributes(android.media.AudioAttributes.Builder()
-                .setUsage(android.media.AudioAttributes.USAGE_GAME)
-                .setContentType(android.media.AudioAttributes.CONTENT_TYPE_MUSIC)
-                .build())
+            .setAudioAttributes(
+                android.media.AudioAttributes.Builder()
+                    .setUsage(android.media.AudioAttributes.USAGE_GAME)
+                    .setContentType(android.media.AudioAttributes.CONTENT_TYPE_MUSIC)
+                    .build(),
+            )
             .setWillPauseWhenDucked(true)
             .setOnAudioFocusChangeListener(listener)
             .build()
@@ -161,6 +198,7 @@ fun GameRoute(
 
     GameScreen(
         buttonVibration = buttonVibration,
+        defaultControlOpacity = defaultControlOpacity,
         title = game?.displayName ?: stringResource(R.string.game_loading),
         session = if (notice == "rom_missing") session.copy(state = SessionState.FAILED) else session,
         menuOpen = menuOpen,
@@ -188,11 +226,15 @@ fun GameRoute(
             onDismissRequest = viewModel::cancelSlotSync,
             title = { Text(stringResource(R.string.state_sync_title, selection.slot)) },
             text = {
-                Text(stringResource(when {
-                    busy -> R.string.state_sync_wait
-                    selection.confirmReplace -> R.string.state_sync_confirm
-                    else -> R.string.state_sync_hint
-                }))
+                Text(
+                    stringResource(
+                        when {
+                            busy -> R.string.state_sync_wait
+                            selection.confirmReplace -> R.string.state_sync_confirm
+                            else -> R.string.state_sync_hint
+                        },
+                    ),
+                )
             },
             confirmButton = {
                 TextButton(enabled = !busy, onClick = {
@@ -236,6 +278,7 @@ fun GameRoute(
 @Composable
 fun GameScreen(
     buttonVibration: Boolean,
+    defaultControlOpacity: Float,
     title: String,
     session: com.gbastudio.android.session.SessionUiState,
     menuOpen: Boolean,
@@ -258,19 +301,16 @@ fun GameScreen(
     onSync: (Int) -> Unit,
     onExit: () -> Unit,
 ) {
-    // While the menu is open the touch pad is released so no button stays held.
     val touchEnabled = !menuOpen && !editingLayout && session.state == SessionState.RUNNING
     val context = LocalContext.current
     val layoutPrefs = remember(context) { context.getSharedPreferences("game_layout", Context.MODE_PRIVATE) }
-    val savedLayouts = remember(layoutPrefs) {
+    val savedLayouts = remember(layoutPrefs, defaultControlOpacity) {
         mutableStateMapOf(
-            false to layoutPrefs.readGameLayout(false),
-            true to layoutPrefs.readGameLayout(true),
+            false to layoutPrefs.readGameLayout(false, defaultControlOpacity),
+            true to layoutPrefs.readGameLayout(true, defaultControlOpacity),
         )
     }
     val draftLayouts = remember(editingLayout) { mutableStateMapOf<Boolean, GameLayout>() }
-    // The core reports its own picture size; the surface is laid out to exactly
-    // that rectangle so the chrome never sits on top of the image.
     val ratio = if (session.height > 0) session.width.toFloat() / session.height else 3f / 2f
 
     GbaStageTheme {
@@ -283,9 +323,6 @@ fun GameScreen(
         ) {
             val landscape = maxWidth > maxHeight
             val layout = draftLayouts[landscape] ?: savedLayouts.getValue(landscape)
-            // The picture is full-bleed and the pads float on top of it, the way a
-            // phone is actually held: both thumbs live at the bottom corners of the
-            // glass, not in a column down one side.
             Box(
                 Modifier
                     .fillMaxSize()
@@ -293,15 +330,11 @@ fun GameScreen(
                     .navigationBarsPadding(),
             ) {
                 GameStage(
-                    // The picture is centred in the band the pads leave free, so
-                    // the dark glass is shared evenly above and below it instead
-                    // of pooling in one half. Sideways the band at the bottom is
-                    // deep enough for SELECT/START to sit clear of the game.
                     modifier = Modifier
                         .fillMaxSize()
                         .padding(
-                            top = if (landscape) 0.dp else 56.dp,
-                            bottom = if (landscape) 64.dp else 176.dp,
+                            top = if (landscape) 4.dp else 56.dp,
+                            bottom = if (landscape) 58.dp else 176.dp,
                         ),
                     alignTop = false,
                     state = session.state,
@@ -312,9 +345,6 @@ fun GameScreen(
                     onPadMask = onGamepadMask,
                     onExit = onExit,
                 )
-                // The pads are hidden, not just disabled, while the menu is up:
-                // dimmed circles peeking out from under the dialog read as
-                // leftover chrome rather than as a modal.
                 if (!menuOpen || editingLayout) {
                     Controls(
                         buttonVibration = buttonVibration,
@@ -335,10 +365,20 @@ fun GameScreen(
                     LayoutEditor(
                         landscape = landscape,
                         scale = layout.screenScale,
+                        controlScale = layout.controlScale,
+                        controlOpacity = layout.controlOpacity,
                         onScale = { scale ->
                             draftLayouts[landscape] = (draftLayouts[landscape] ?: layout).copy(screenScale = scale)
                         },
-                        onReset = { draftLayouts[landscape] = GameLayout() },
+                        onControlScale = { cs ->
+                            draftLayouts[landscape] = (draftLayouts[landscape] ?: layout).copy(controlScale = cs)
+                        },
+                        onControlOpacity = { op ->
+                            draftLayouts[landscape] = (draftLayouts[landscape] ?: layout).copy(controlOpacity = op)
+                        },
+                        onReset = {
+                            draftLayouts[landscape] = GameLayout(controlOpacity = defaultControlOpacity)
+                        },
                         onCancel = onFinishLayout,
                         onSave = {
                             draftLayouts.forEach { (orientation, draft) ->
@@ -349,13 +389,24 @@ fun GameScreen(
                         },
                         modifier = Modifier.align(Alignment.TopCenter),
                     )
-                } else TopBar(
-                    title = title,
-                    speed = session.speed,
-                    muted = session.muted,
-                    landscape = landscape,
-                    onOpenMenu = onOpenMenu,
-                )
+                } else {
+                    TopBar(
+                        title = title,
+                        speed = session.speed,
+                        muted = session.muted,
+                        landscape = landscape,
+                        onCycleSpeed = {
+                            val next = when (session.speed) {
+                                1 -> 2
+                                2 -> 4
+                                else -> 1
+                            }
+                            onSpeed(next)
+                        },
+                        onToggleMute = { onMuted(!session.muted) },
+                        onOpenMenu = onOpenMenu,
+                    )
+                }
                 if (notice != null && !menuOpen) {
                     Surface(
                         modifier = Modifier
@@ -419,52 +470,99 @@ private fun noticeText(notice: String): String = when (notice) {
 private fun LayoutEditor(
     landscape: Boolean,
     scale: Float,
+    controlScale: Float,
+    controlOpacity: Float,
     onScale: (Float) -> Unit,
+    onControlScale: (Float) -> Unit,
+    onControlOpacity: (Float) -> Unit,
     onReset: () -> Unit,
     onCancel: () -> Unit,
     onSave: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     Surface(
-        modifier.padding(horizontal = 12.dp, vertical = 6.dp).widthIn(max = 520.dp).fillMaxWidth(),
-        shape = RoundedCornerShape(16.dp),
-        color = StageBezel,
+        modifier
+            .padding(horizontal = 12.dp, vertical = 6.dp)
+            .widthIn(max = 520.dp)
+            .fillMaxWidth(),
+        shape = RoundedCornerShape(18.dp),
+        color = StageBezel.copy(alpha = 0.94f),
+        border = BorderStroke(1.dp, StageButtonBorder),
         contentColor = Color.White,
-        tonalElevation = 4.dp,
+        tonalElevation = 6.dp,
     ) {
-        Column(Modifier.padding(horizontal = 12.dp, vertical = 4.dp)) {
-            Text(
-                stringResource(if (landscape) R.string.layout_landscape else R.string.layout_portrait),
-                style = MaterialTheme.typography.titleSmall,
-            )
-            Text(stringResource(R.string.layout_drag), style = MaterialTheme.typography.bodySmall)
-            Row(verticalAlignment = Alignment.CenterVertically) {
+        Column(Modifier.padding(horizontal = 14.dp, vertical = 8.dp)) {
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                 Text(
-                    stringResource(R.string.layout_screen_size, (scale * 100).roundToInt()),
-                    style = MaterialTheme.typography.bodySmall,
+                    stringResource(if (landscape) R.string.layout_landscape else R.string.layout_portrait),
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.Bold,
                 )
-                Spacer(Modifier.width(10.dp))
-                Slider(
-                    value = scale,
-                    onValueChange = onScale,
-                    valueRange = GameLayout.MIN_SCALE..1f,
-                    modifier = Modifier.weight(1f),
+                Text(
+                    stringResource(R.string.layout_drag),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
+            EditorSliderRow(
+                label = stringResource(R.string.layout_screen_size, (scale * 100).roundToInt()),
+                value = scale,
+                range = GameLayout.MIN_SCALE..1f,
+                onValueChange = onScale,
+            )
+            EditorSliderRow(
+                label = stringResource(R.string.layout_control_scale, (controlScale * 100).roundToInt()),
+                value = controlScale,
+                range = GameLayout.MIN_CONTROL_SCALE..GameLayout.MAX_CONTROL_SCALE,
+                onValueChange = onControlScale,
+            )
+            EditorSliderRow(
+                label = stringResource(R.string.layout_control_opacity, (controlOpacity * 100).roundToInt()),
+                value = controlOpacity,
+                range = GameLayout.MIN_OPACITY..1f,
+                onValueChange = onControlOpacity,
+            )
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                 TextButton(onClick = onReset) { Text(stringResource(R.string.layout_reset)) }
-                TextButton(onClick = onCancel) { Text(stringResource(R.string.action_cancel)) }
-                TextButton(onClick = onSave) { Text(stringResource(R.string.layout_save)) }
+                Row {
+                    TextButton(onClick = onCancel) { Text(stringResource(R.string.action_cancel)) }
+                    Spacer(Modifier.width(4.dp))
+                    Button(
+                        onClick = onSave,
+                        shape = RoundedCornerShape(10.dp),
+                        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp),
+                    ) {
+                        Text(stringResource(R.string.layout_save))
+                    }
+                }
             }
         }
     }
 }
 
-/**
- * The picture itself, full-bleed. The SurfaceView is sized to the core's own
- * aspect ratio, so the renderer's letterbox never shows and the floating pads
- * simply sit over the margins.
- */
+@Composable
+private fun EditorSliderRow(
+    label: String,
+    value: Float,
+    range: ClosedFloatingPointRange<Float>,
+    onValueChange: (Float) -> Unit,
+) {
+    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.height(34.dp)) {
+        Text(
+            label,
+            style = MaterialTheme.typography.labelMedium,
+            modifier = Modifier.width(88.dp),
+            maxLines = 1,
+        )
+        Slider(
+            value = value,
+            onValueChange = onValueChange,
+            valueRange = range,
+            modifier = Modifier.weight(1f),
+        )
+    }
+}
+
 @Composable
 private fun GameStage(
     state: SessionState,
@@ -483,14 +581,14 @@ private fun GameStage(
     ) {
         val frameWidth = minOf(maxWidth, maxHeight * ratio) * screenScale
         val frameHeight = frameWidth / ratio
-        // A soft bloom so the picture sits in the dark instead of being pasted on.
+        // Subtle ambient bloom behind the handheld screen.
         Box(
             Modifier
-                .size(frameWidth * 1.10f, frameHeight * 1.18f)
+                .size(frameWidth * 1.12f, frameHeight * 1.18f)
                 .background(
                     Brush.radialGradient(
                         listOf(
-                            MaterialTheme.colorScheme.primary.copy(alpha = 0.20f),
+                            MaterialTheme.colorScheme.primary.copy(alpha = 0.16f),
                             Color.Transparent,
                         ),
                     ),
@@ -499,24 +597,26 @@ private fun GameStage(
         EmulatorHost(
             modifier = Modifier
                 .size(frameWidth, frameHeight)
-                .clip(RoundedCornerShape(6.dp)),
+                .clip(RoundedCornerShape(8.dp)),
             onSurfaceReady = onSurfaceReady,
             onSurfaceLost = onSurfaceLost,
             onPadMask = onPadMask,
         )
+        // Recessed handheld LCD bezel frame.
         Box(
             Modifier
                 .size(frameWidth, frameHeight)
                 .border(
-                    width = 1.dp,
-                    color = Color.White.copy(alpha = 0.08f),
-                    shape = RoundedCornerShape(6.dp),
+                    width = 1.5.dp,
+                    color = StageButtonBorder.copy(alpha = 0.85f),
+                    shape = RoundedCornerShape(8.dp),
                 ),
         )
         if (state == SessionState.OPENING) {
             Surface(
                 shape = RoundedCornerShape(20.dp),
                 color = StageBezel,
+                border = BorderStroke(1.dp, StageButtonBorder),
                 tonalElevation = 4.dp,
             ) {
                 Row(
@@ -550,10 +650,7 @@ private fun GameStage(
 }
 
 /**
- * Pause, title, and the current speed. Upright it floats above the picture,
- * where the bezel is empty. Sideways the picture fills the height, so the same
- * controls move into the left margin under the L shoulder, clear of both the
- * game and the thumbs.
+ * Floating HUD with one-tap Pause, Fast-Forward cycle (1×/2×/4×), and Mute toggle.
  */
 @Composable
 private fun TopBar(
@@ -561,51 +658,51 @@ private fun TopBar(
     speed: Int,
     muted: Boolean,
     landscape: Boolean,
+    onCycleSpeed: () -> Unit,
+    onToggleMute: () -> Unit,
     onOpenMenu: () -> Unit,
 ) {
     if (landscape) {
         Column(
-            Modifier
-                .padding(start = 18.dp, top = 76.dp),
+            Modifier.padding(start = 18.dp, top = 66.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            Surface(
-                shape = CircleShape,
-                color = StageBezel.copy(alpha = 0.72f),
-                border = BorderStroke(1.dp, Color.White.copy(alpha = 0.08f)),
-                tonalElevation = 3.dp,
-            ) {
-                IconButton(onClick = onOpenMenu, modifier = Modifier.size(46.dp)) {
-                    Icon(
-                        Icons.Filled.Pause,
-                        contentDescription = stringResource(R.string.menu_open),
-                        modifier = Modifier.size(20.dp),
-                    )
-                }
+            HudCircleButton(onClick = onOpenMenu) {
+                Icon(
+                    Icons.Filled.Pause,
+                    contentDescription = stringResource(R.string.menu_open),
+                    modifier = Modifier.size(19.dp),
+                )
             }
-            if (muted) Chip(stringResource(R.string.menu_mute))
-            if (speed != 1) Chip(speed.toString() + "x", accent = true)
+            HudSpeedButton(speed = speed, onClick = onCycleSpeed)
+            HudCircleButton(onClick = onToggleMute, active = muted) {
+                Icon(
+                    if (muted) Icons.AutoMirrored.Filled.VolumeOff else Icons.AutoMirrored.Filled.VolumeUp,
+                    contentDescription = stringResource(R.string.hud_mute_toggle),
+                    modifier = Modifier.size(18.dp),
+                )
+            }
         }
         return
     }
     Box(
         Modifier
             .fillMaxWidth()
-            .padding(top = 6.dp),
+            .padding(top = 6.dp, start = 12.dp, end = 12.dp),
         contentAlignment = Alignment.TopCenter,
     ) {
         Surface(
             shape = CircleShape,
-            color = StageBezel.copy(alpha = 0.72f),
-            border = BorderStroke(1.dp, Color.White.copy(alpha = 0.08f)),
-            tonalElevation = 3.dp,
+            color = StageBezel.copy(alpha = 0.84f),
+            border = BorderStroke(1.dp, StageButtonBorder.copy(alpha = 0.8f)),
+            tonalElevation = 4.dp,
         ) {
             Row(
-                Modifier.padding(start = 2.dp, end = 10.dp, top = 2.dp, bottom = 2.dp),
+                Modifier.padding(horizontal = 4.dp, vertical = 2.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                IconButton(onClick = onOpenMenu, modifier = Modifier.size(48.dp)) {
+                IconButton(onClick = onOpenMenu, modifier = Modifier.size(40.dp)) {
                     Icon(
                         Icons.Filled.Pause,
                         contentDescription = stringResource(R.string.menu_open),
@@ -617,15 +714,17 @@ private fun TopBar(
                     style = MaterialTheme.typography.titleSmall,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.widthIn(max = if (landscape) 200.dp else 190.dp),
+                    modifier = Modifier.widthIn(max = 156.dp),
                 )
-                if (muted) {
-                    Spacer(Modifier.width(8.dp))
-                    Chip(stringResource(R.string.menu_mute))
-                }
-                if (speed != 1) {
-                    Spacer(Modifier.width(6.dp))
-                    Chip(speed.toString() + "x", accent = true)
+                Spacer(Modifier.width(6.dp))
+                HudSpeedPill(speed = speed, onClick = onCycleSpeed)
+                IconButton(onClick = onToggleMute, modifier = Modifier.size(38.dp)) {
+                    Icon(
+                        if (muted) Icons.AutoMirrored.Filled.VolumeOff else Icons.AutoMirrored.Filled.VolumeUp,
+                        contentDescription = stringResource(R.string.hud_mute_toggle),
+                        tint = if (muted) MaterialTheme.colorScheme.secondary else Color.White.copy(alpha = 0.78f),
+                        modifier = Modifier.size(17.dp),
+                    )
                 }
             }
         }
@@ -633,26 +732,85 @@ private fun TopBar(
 }
 
 @Composable
-private fun Chip(text: String, accent: Boolean = false) {
+private fun HudCircleButton(
+    onClick: () -> Unit,
+    active: Boolean = false,
+    content: @Composable () -> Unit,
+) {
     Surface(
+        onClick = onClick,
         shape = CircleShape,
-        color = if (accent) MaterialTheme.colorScheme.secondary.copy(alpha = 0.20f)
-        else Color.White.copy(alpha = 0.10f),
+        color = if (active) MaterialTheme.colorScheme.secondary.copy(alpha = 0.24f) else StageBezel.copy(alpha = 0.78f),
+        border = BorderStroke(
+            1.dp,
+            if (active) MaterialTheme.colorScheme.secondary.copy(alpha = 0.75f) else StageButtonBorder.copy(alpha = 0.8f),
+        ),
+        contentColor = if (active) MaterialTheme.colorScheme.secondary else Color.White.copy(alpha = 0.88f),
+        modifier = Modifier.size(42.dp),
     ) {
-        Text(
-            text,
-            style = MaterialTheme.typography.labelMedium,
-            color = if (accent) MaterialTheme.colorScheme.secondary
-            else Color.White.copy(alpha = 0.80f),
-            modifier = Modifier.padding(horizontal = 9.dp, vertical = 2.dp),
-        )
+        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+            content()
+        }
     }
 }
 
-/**
- * Wraps the SurfaceView and keeps it at the console aspect ratio. Compose cannot
- * size a SurfaceView from the native side, so the ratio is applied here.
- */
+@Composable
+private fun HudSpeedButton(speed: Int, onClick: () -> Unit) {
+    val fast = speed > 1
+    Surface(
+        onClick = onClick,
+        shape = CircleShape,
+        color = if (fast) MaterialTheme.colorScheme.secondary.copy(alpha = 0.24f) else StageBezel.copy(alpha = 0.78f),
+        border = BorderStroke(
+            1.dp,
+            if (fast) MaterialTheme.colorScheme.secondary.copy(alpha = 0.8f) else StageButtonBorder.copy(alpha = 0.8f),
+        ),
+        modifier = Modifier.size(42.dp),
+    ) {
+        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+            Text(
+                "${speed}×",
+                style = MaterialTheme.typography.labelMedium,
+                fontWeight = FontWeight.Bold,
+                color = if (fast) MaterialTheme.colorScheme.secondary else Color.White.copy(alpha = 0.84f),
+            )
+        }
+    }
+}
+
+@Composable
+private fun HudSpeedPill(speed: Int, onClick: () -> Unit) {
+    val fast = speed > 1
+    Surface(
+        onClick = onClick,
+        shape = CircleShape,
+        color = if (fast) MaterialTheme.colorScheme.secondary.copy(alpha = 0.22f) else Color.White.copy(alpha = 0.08f),
+        border = BorderStroke(
+            1.dp,
+            if (fast) MaterialTheme.colorScheme.secondary.copy(alpha = 0.7f) else Color.Transparent,
+        ),
+    ) {
+        Row(
+            Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Icon(
+                Icons.Filled.FastForward,
+                contentDescription = stringResource(R.string.hud_speed_toggle),
+                tint = if (fast) MaterialTheme.colorScheme.secondary else Color.White.copy(alpha = 0.75f),
+                modifier = Modifier.size(14.dp),
+            )
+            Spacer(Modifier.width(3.dp))
+            Text(
+                "${speed}×",
+                style = MaterialTheme.typography.labelMedium,
+                fontWeight = FontWeight.Bold,
+                color = if (fast) MaterialTheme.colorScheme.secondary else Color.White.copy(alpha = 0.82f),
+            )
+        }
+    }
+}
+
 @Composable
 private fun EmulatorHost(
     onSurfaceReady: (android.view.Surface) -> Unit,
@@ -675,16 +833,6 @@ private fun EmulatorHost(
     )
 }
 
-/**
- * The floating pads. A phone is held by both hands: the D-pad sits at the
- * bottom-left corner of the glass and the face buttons at the bottom-right,
- * where both thumbs already rest. Nothing is stacked in one column and nothing
- * needs a second hand.
- *
- * Upright, the shoulders move to the side edges where the index fingers close
- * around the phone. Sideways, the picture keeps a band of its own along the
- * bottom so SELECT/START never sit on top of the game.
- */
 @Composable
 private fun Controls(
     buttonVibration: Boolean,
@@ -696,9 +844,6 @@ private fun Controls(
     onControlMoved: (TouchControl, Offset) -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    // The cross and the face buttons each read their own pointer stream, so a
-    // thumb can roll from one button to the next without lifting. The pills are
-    // plain press/release pairs.
     var directions by remember { mutableIntStateOf(0) }
     var face by remember { mutableIntStateOf(0) }
     val held = remember { mutableStateListOf<Int>() }
@@ -733,12 +878,16 @@ private fun Controls(
     val press: (Int) -> Unit = { bit -> held.add(bit); emit() }
     val release: (Int) -> Unit = { bit -> held.remove(bit); emit() }
 
-    val padSide = if (landscape) 148.dp else 158.dp
-    val faceSide = if (landscape) 132.dp else 148.dp
-    val edge = if (landscape) 18.dp else 10.dp
-    BoxWithConstraints(modifier) {
+    val scale = layout.controlScale
+    val opacity = layout.controlOpacity
+    val padSide = (if (landscape) 148.dp else 158.dp) * scale
+    val faceSide = (if (landscape) 134.dp else 148.dp) * scale
+    val edge = if (landscape) 18.dp else 12.dp
+
+    BoxWithConstraints(modifier.alpha(opacity)) {
         val viewportWidth = maxWidth
         val viewportHeight = maxHeight
+
         @Composable
         fun Place(
             control: TouchControl,
@@ -758,11 +907,11 @@ private fun Controls(
             DPad(enabled, directions, { directions = it; emit() }, side = padSide)
         }
         Place(TouchControl.FACE, faceSide, faceSide, viewportWidth - edge - faceSide, viewportHeight - edge - faceSide) {
-            ActionPad(enabled, face, { face = it; emit() }, side = faceSide)
+            ActionPad(enabled, face, { face = it; emit() }, side = faceSide, buttonDiameter = 64.dp * scale)
         }
 
-        val centerWidth = if (landscape) 84.dp else 62.dp
-        val centerHeight = if (landscape) 38.dp else 32.dp
+        val centerWidth = (if (landscape) 84.dp else 64.dp) * scale
+        val centerHeight = (if (landscape) 36.dp else 32.dp) * scale
         val centerX = (viewportWidth - centerWidth) / 2
         val centerY = viewportHeight - edge - centerHeight
         val centerSpacing = (centerWidth + 10.dp) / 2
@@ -771,53 +920,75 @@ private fun Controls(
             if (landscape) centerX - centerSpacing else centerX,
             if (landscape) centerY else centerY - centerHeight - 8.dp,
         ) {
-            PillButton(stringResource(R.string.button_select), enabled, held.contains(InputMask.SELECT),
-                { press(InputMask.SELECT) }, { release(InputMask.SELECT) }, Modifier.fillMaxWidth(), wide = landscape)
+            PillButton(
+                label = stringResource(R.string.button_select),
+                enabled = enabled,
+                pressed = held.contains(InputMask.SELECT),
+                onPress = { press(InputMask.SELECT) },
+                onRelease = { release(InputMask.SELECT) },
+                modifier = Modifier.fillMaxSize(),
+            )
         }
         Place(
             TouchControl.START, centerWidth, centerHeight,
             if (landscape) centerX + centerSpacing else centerX, centerY,
         ) {
-            PillButton(stringResource(R.string.button_start), enabled, held.contains(InputMask.START),
-                { press(InputMask.START) }, { release(InputMask.START) }, Modifier.fillMaxWidth(), wide = landscape)
+            PillButton(
+                label = stringResource(R.string.button_start),
+                enabled = enabled,
+                pressed = held.contains(InputMask.START),
+                onPress = { press(InputMask.START) },
+                onRelease = { release(InputMask.START) },
+                modifier = Modifier.fillMaxSize(),
+            )
         }
 
-        val shoulderWidth = if (landscape) 84.dp else 42.dp
-        val shoulderHeight = if (landscape) 38.dp else 78.dp
+        val shoulderWidth = (if (landscape) 86.dp else 44.dp) * scale
+        val shoulderHeight = (if (landscape) 38.dp else 76.dp) * scale
         Place(
             TouchControl.L, shoulderWidth, shoulderHeight, edge,
             if (landscape) edge else viewportHeight - edge - padSide - 14.dp - shoulderHeight,
         ) {
-            PillButton("L", enabled, held.contains(InputMask.L),
-                { press(InputMask.L) }, { release(InputMask.L) }, wide = landscape, vertical = !landscape)
+            PillButton(
+                label = "L",
+                enabled = enabled,
+                pressed = held.contains(InputMask.L),
+                onPress = { press(InputMask.L) },
+                onRelease = { release(InputMask.L) },
+                modifier = Modifier.fillMaxSize(),
+            )
         }
         Place(
             TouchControl.R, shoulderWidth, shoulderHeight, viewportWidth - edge - shoulderWidth,
             if (landscape) edge else viewportHeight - edge - faceSide - 14.dp - shoulderHeight,
         ) {
-            PillButton("R", enabled, held.contains(InputMask.R),
-                { press(InputMask.R) }, { release(InputMask.R) }, wide = landscape, vertical = !landscape)
+            PillButton(
+                label = "R",
+                enabled = enabled,
+                pressed = held.contains(InputMask.R),
+                onPress = { press(InputMask.R) },
+                onRelease = { release(InputMask.R) },
+                modifier = Modifier.fillMaxSize(),
+            )
         }
     }
 }
 
 /**
- * One rounded cross drawn in a single canvas. The whole square is a touch
- * surface rather than four separate hit boxes: a finger that lands on an arm
- * reports that arm, a finger in the gap between two arms reports the diagonal,
- * and sliding the thumb walks the direction round instead of dropping it.
+ * Tactile retro D-pad with recessed housing, subtle rim highlight, and concave pivot dimple.
  */
 @Composable
 private fun DPad(
     enabled: Boolean,
     held: Int,
     onDirections: (Int) -> Unit,
-    side: Dp = 132.dp,
+    side: Dp = 148.dp,
     modifier: Modifier = Modifier,
 ) {
     val latest by rememberUpdatedState(onDirections)
-    val pad = Color.White.copy(alpha = 0.13f)
-    val glyphColor = Color.White.copy(alpha = 0.72f)
+    val baseFill = StageButtonFace.copy(alpha = 0.88f)
+    val rimColor = StageButtonBorder.copy(alpha = 0.90f)
+    val glyphColor = Color.White.copy(alpha = 0.68f)
     val activeColor = MaterialTheme.colorScheme.primary
 
     Box(
@@ -853,34 +1024,60 @@ private fun DPad(
         Canvas(Modifier.fillMaxSize()) {
             val s = size.minDimension
             val a = s / 3f
-            val r = CornerRadius(a * 0.34f, a * 0.34f)
-            drawRoundRect(pad, topLeft = Offset(0f, a), size = Size(s, a), cornerRadius = r)
-            drawRoundRect(pad, topLeft = Offset(a, 0f), size = Size(a, s), cornerRadius = r)
+            val r = CornerRadius(a * 0.30f, a * 0.30f)
 
+            // Subtle circular recessed well behind the cross.
+            drawCircle(
+                color = Color.Black.copy(alpha = 0.34f),
+                radius = s * 0.48f,
+                center = Offset(s / 2f, s / 2f),
+            )
+
+            // Cross arms body.
+            drawRoundRect(baseFill, topLeft = Offset(0f, a), size = Size(s, a), cornerRadius = r)
+            drawRoundRect(baseFill, topLeft = Offset(a, 0f), size = Size(a, s), cornerRadius = r)
+
+            // Tactile edge outline.
+            drawRoundRect(rimColor, topLeft = Offset(0f, a), size = Size(s, a), cornerRadius = r, style = Stroke(width = 2.2f))
+            drawRoundRect(rimColor, topLeft = Offset(a, 0f), size = Size(a, s), cornerRadius = r, style = Stroke(width = 2.2f))
+            // Inner center patch to blend overlapping strokes seamlessly.
+            drawRect(baseFill, topLeft = Offset(a + 1f, a + 1f), size = Size(a - 2f, a - 2f))
+
+            // Concave center pivot dimple.
             val cx = s / 2f
             val cy = s / 2f
-            val k = a * 0.20f
-            val stroke = a * 0.11f
+            drawCircle(
+                brush = Brush.radialGradient(
+                    colors = listOf(Color.Black.copy(alpha = 0.42f), Color.Transparent),
+                    center = Offset(cx, cy),
+                    radius = a * 0.34f,
+                ),
+                radius = a * 0.34f,
+                center = Offset(cx, cy),
+            )
+
+            val k = a * 0.19f
+            val stroke = a * 0.105f
             val arrows = listOf(
                 InputMask.UP to listOf(
-                    Offset(cx - k, cy - a * 0.72f + k),
-                    Offset(cx, cy - a * 0.72f),
-                    Offset(cx + k, cy - a * 0.72f + k),
+                    Offset(cx - k, cy - a * 0.74f + k),
+                    Offset(cx, cy - a * 0.74f),
+                    Offset(cx + k, cy - a * 0.74f + k),
                 ),
                 InputMask.DOWN to listOf(
-                    Offset(cx - k, cy + a * 0.72f - k),
-                    Offset(cx, cy + a * 0.72f),
-                    Offset(cx + k, cy + a * 0.72f - k),
+                    Offset(cx - k, cy + a * 0.74f - k),
+                    Offset(cx, cy + a * 0.74f),
+                    Offset(cx + k, cy + a * 0.74f - k),
                 ),
                 InputMask.LEFT to listOf(
-                    Offset(cx - a * 0.72f + k, cy - k),
-                    Offset(cx - a * 0.72f, cy),
-                    Offset(cx - a * 0.72f + k, cy + k),
+                    Offset(cx - a * 0.74f + k, cy - k),
+                    Offset(cx - a * 0.74f, cy),
+                    Offset(cx - a * 0.74f + k, cy + k),
                 ),
                 InputMask.RIGHT to listOf(
-                    Offset(cx + a * 0.72f - k, cy - k),
-                    Offset(cx + a * 0.72f, cy),
-                    Offset(cx + a * 0.72f - k, cy + k),
+                    Offset(cx + a * 0.74f - k, cy - k),
+                    Offset(cx + a * 0.74f, cy),
+                    Offset(cx + a * 0.74f - k, cy + k),
                 ),
             )
             for ((bit, points) in arrows) {
@@ -893,17 +1090,11 @@ private fun DPad(
     }
 }
 
-/**
- * Turns a finger position on the cross into direction bits. A press on an arm
- * is cardinal; a press in the notch between two arms is that diagonal, which is
- * how a real cross behaves and what GBA games expect when walking.
- */
 private fun directionBits(position: Offset, side: Float): Int {
     val dx = position.x - side / 2f
     val dy = position.y - side / 2f
     val ax = kotlin.math.abs(dx)
     val ay = kotlin.math.abs(dy)
-    // The centre of the cross is inert, like the pivot on the real thing.
     if (ax < side * 0.10f && ay < side * 0.10f) return 0
     val horizontal = if (dx < 0) InputMask.LEFT else InputMask.RIGHT
     val vertical = if (dy < 0) InputMask.UP else InputMask.DOWN
@@ -914,17 +1105,13 @@ private fun directionBits(position: Offset, side: Float): Int {
     }
 }
 
-/**
- * B low-left, A up-right: the diagonal of a real GBA, which lets one thumb roll
- * between the two without moving the hand. Both buttons share one touch
- * surface, so rolling actually works instead of needing a lift.
- */
 @Composable
 private fun ActionPad(
     enabled: Boolean,
     held: Int,
     onFace: (Int) -> Unit,
-    side: Dp = 124.dp,
+    side: Dp = 136.dp,
+    buttonDiameter: Dp = 64.dp,
     modifier: Modifier = Modifier,
 ) {
     val latest by rememberUpdatedState(onFace)
@@ -961,17 +1148,20 @@ private fun ActionPad(
         RoundButton(
             label = "B",
             pressed = (held and InputMask.B) != 0,
+            accentColor = Terracotta,
+            diameter = buttonDiameter,
             modifier = Modifier.align(Alignment.BottomStart),
         )
         RoundButton(
             label = "A",
             pressed = (held and InputMask.A) != 0,
+            accentColor = MaterialTheme.colorScheme.primary,
+            diameter = buttonDiameter,
             modifier = Modifier.align(Alignment.TopEnd),
         )
     }
 }
 
-/** Whichever face button is nearer to the finger wins; the split is the diagonal. */
 private fun faceBit(position: Offset, side: Float): Int {
     val a = Offset(side * 0.75f, side * 0.25f)
     val b = Offset(side * 0.25f, side * 0.75f)
@@ -986,26 +1176,33 @@ private fun faceBit(position: Offset, side: Float): Int {
 private fun RoundButton(
     label: String,
     pressed: Boolean,
+    accentColor: Color,
+    diameter: Dp,
     modifier: Modifier = Modifier,
 ) {
-    Surface(
-        modifier = modifier.size(66.dp),
-        shape = CircleShape,
-        color = if (pressed) MaterialTheme.colorScheme.primary else Color.White.copy(alpha = 0.13f),
-        border = BorderStroke(
-            1.dp,
-            if (pressed) MaterialTheme.colorScheme.primary else Color.White.copy(alpha = 0.16f),
-        ),
+    val bgBrush = if (pressed) {
+        Brush.verticalGradient(listOf(accentColor, accentColor.copy(alpha = 0.85f)))
+    } else {
+        Brush.verticalGradient(listOf(Color(0xFF28352E), StageButtonFace))
+    }
+    Box(
+        modifier = modifier
+            .size(diameter)
+            .clip(CircleShape)
+            .background(bgBrush)
+            .border(
+                width = 1.5.dp,
+                color = if (pressed) accentColor else StageButtonBorder,
+                shape = CircleShape,
+            ),
+        contentAlignment = Alignment.Center,
     ) {
-        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-            Text(
-                label,
-                style = MaterialTheme.typography.titleMedium,
-                fontWeight = FontWeight.Bold,
-                color = if (pressed) MaterialTheme.colorScheme.onPrimary
-                else Color.White.copy(alpha = 0.82f),
-            )
-        }
+        Text(
+            label,
+            style = MaterialTheme.typography.titleMedium,
+            fontWeight = FontWeight.Bold,
+            color = if (pressed) Color(0xFF0A140E) else Color.White.copy(alpha = 0.88f),
+        )
     }
 }
 
@@ -1017,44 +1214,35 @@ private fun PillButton(
     onPress: () -> Unit,
     onRelease: () -> Unit,
     modifier: Modifier = Modifier,
-    wide: Boolean = false,
-    vertical: Boolean = false,
 ) {
-    // The caller owns the width of the fill-width pills; the fixed shapes are
-    // decided here so every shoulder and every SELECT/START matches.
-    val shape = when {
-        vertical -> Modifier.width(42.dp).height(78.dp)
-        wide -> Modifier.width(84.dp).height(38.dp)
-        else -> Modifier.height(32.dp)
+    val accent = MaterialTheme.colorScheme.primary
+    val bgBrush = if (pressed) {
+        Brush.verticalGradient(listOf(accent, accent.copy(alpha = 0.85f)))
+    } else {
+        Brush.verticalGradient(listOf(Color(0xFF232F29), StageButtonFace))
     }
-    Surface(
+    Box(
         modifier = modifier
-            .then(shape)
-            .hold(enabled, onPress, onRelease),
-        shape = RoundedCornerShape(19.dp),
-        color = if (pressed) MaterialTheme.colorScheme.primary else Color.White.copy(alpha = 0.12f),
-        border = BorderStroke(
-            1.dp,
-            if (pressed) MaterialTheme.colorScheme.primary else Color.White.copy(alpha = 0.15f),
-        ),
-    ) {
-        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-            Text(
-                label,
-                style = MaterialTheme.typography.labelMedium,
-                color = if (pressed) MaterialTheme.colorScheme.onPrimary
-                else Color.White.copy(alpha = 0.78f),
-                maxLines = 1,
+            .clip(RoundedCornerShape(18.dp))
+            .background(bgBrush)
+            .border(
+                width = 1.2.dp,
+                color = if (pressed) accent else StageButtonBorder,
+                shape = RoundedCornerShape(18.dp),
             )
-        }
+            .hold(enabled, onPress, onRelease),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            label,
+            style = MaterialTheme.typography.labelMedium,
+            fontWeight = FontWeight.Bold,
+            color = if (pressed) Color(0xFF0A140E) else Color.White.copy(alpha = 0.82f),
+            maxLines = 1,
+        )
     }
 }
 
-/**
- * A press-and-hold target. Compose has no press/release pair on click, so the
- * pointer stream is read directly: press registers immediately and every way of
- * leaving the button releases it.
- */
 @Composable
 private fun Modifier.hold(
     enabled: Boolean,
@@ -1104,31 +1292,27 @@ private fun PauseMenu(
     onResume: () -> Unit,
     onExit: () -> Unit,
 ) {
-    // Saving over a filled slot is destructive, so it goes through a confirm
-    // step; an empty slot saves immediately.
     var pendingOverwrite by rememberSaveable { mutableStateOf<Int?>(null) }
     var pendingLoad by rememberSaveable { mutableStateOf<Int?>(null) }
     var firstSlot by rememberSaveable { mutableStateOf(1) }
     Box(
-        Modifier.fillMaxSize().background(Color(0xE6050609)).statusBarsPadding().navigationBarsPadding(),
+        Modifier
+            .fillMaxSize()
+            .background(Color(0xE6050806))
+            .statusBarsPadding()
+            .navigationBarsPadding(),
         contentAlignment = Alignment.Center,
     ) {
         BoxWithConstraints {
-            // A phone held sideways has ~390 dp of height. Stacked, the body does
-            // not fit and Resume ends up below the fold, so the slots move into a
-            // column of their own and the dialog widens to match.
             val compact = maxHeight < 460.dp
             Surface(
-                // Order matters: widthIn first caps the incoming constraint, then
-                // fillMaxWidth fills that cap. Reversed, the cap is ignored and
-                // the dialog stretches across a landscape phone.
                 modifier = Modifier
-                    .widthIn(max = if (compact) 560.dp else 460.dp)
+                    .widthIn(max = if (compact) 580.dp else 460.dp)
                     .fillMaxWidth()
                     .padding(horizontal = 16.dp, vertical = 12.dp),
-                shape = RoundedCornerShape(28.dp),
+                shape = RoundedCornerShape(26.dp),
                 color = StageBezel,
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                border = BorderStroke(1.dp, StageButtonBorder),
                 tonalElevation = 8.dp,
             ) {
                 val header: @Composable () -> Unit = {
@@ -1147,8 +1331,29 @@ private fun PauseMenu(
                                 overflow = TextOverflow.Ellipsis,
                             )
                         }
-                        TextButton(onClick = onEditLayout, enabled = !busy) {
-                            Text(stringResource(R.string.layout_edit))
+                        Surface(
+                            onClick = onEditLayout,
+                            enabled = !busy,
+                            shape = RoundedCornerShape(12.dp),
+                            color = StageButtonFace,
+                            border = BorderStroke(1.dp, StageButtonBorder),
+                        ) {
+                            Row(
+                                Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Icon(
+                                    Icons.Filled.Tune,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(16.dp),
+                                )
+                                Spacer(Modifier.width(6.dp))
+                                Text(
+                                    stringResource(R.string.layout_edit),
+                                    style = MaterialTheme.typography.labelMedium,
+                                )
+                            }
                         }
                     }
                 }
@@ -1160,13 +1365,14 @@ private fun PauseMenu(
                             Spacer(Modifier.width(12.dp))
                         }
                         Surface(
-                            shape = RoundedCornerShape(16.dp),
-                            color = MaterialTheme.colorScheme.surfaceVariant,
+                            shape = RoundedCornerShape(14.dp),
+                            color = StageDeck,
+                            border = BorderStroke(1.dp, StageButtonBorder.copy(alpha = 0.6f)),
                         ) {
                             Row(Modifier.padding(4.dp)) {
                                 for (speed in listOf(1, 2, 4)) {
                                     Segment(
-                                        label = "${speed}x",
+                                        label = "${speed}×",
                                         selected = session.speed == speed,
                                         onClick = { onSpeed(speed) },
                                     )
@@ -1176,23 +1382,34 @@ private fun PauseMenu(
                         Spacer(Modifier.weight(1f))
                         Surface(
                             onClick = { onMuted(!session.muted) },
-                            shape = RoundedCornerShape(16.dp),
-                            color = if (session.muted) MaterialTheme.colorScheme.primary.copy(alpha = 0.18f)
-                            else MaterialTheme.colorScheme.surfaceVariant,
+                            shape = RoundedCornerShape(14.dp),
+                            color = if (session.muted) MaterialTheme.colorScheme.secondary.copy(alpha = 0.18f)
+                            else StageDeck,
                             border = BorderStroke(
                                 1.dp,
-                                if (session.muted) MaterialTheme.colorScheme.primary
-                                else MaterialTheme.colorScheme.outlineVariant,
+                                if (session.muted) MaterialTheme.colorScheme.secondary
+                                else StageButtonBorder.copy(alpha = 0.7f),
                             ),
                         ) {
-                            Text(
-                                if (session.muted) stringResource(R.string.menu_unmute)
-                                else stringResource(R.string.menu_mute),
-                                style = MaterialTheme.typography.labelMedium,
-                                color = if (session.muted) MaterialTheme.colorScheme.primary
-                                else MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 9.dp),
-                            )
+                            Row(
+                                Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Icon(
+                                    if (session.muted) Icons.AutoMirrored.Filled.VolumeOff else Icons.AutoMirrored.Filled.VolumeUp,
+                                    contentDescription = null,
+                                    tint = if (session.muted) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.size(16.dp),
+                                )
+                                Spacer(Modifier.width(6.dp))
+                                Text(
+                                    if (session.muted) stringResource(R.string.menu_unmute)
+                                    else stringResource(R.string.menu_mute),
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = if (session.muted) MaterialTheme.colorScheme.secondary
+                                    else MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
                         }
                     }
                 }
@@ -1202,56 +1419,84 @@ private fun PauseMenu(
                         if (slots[slot] == null) onSave(slot) else pendingOverwrite = slot
                     }
                     Column {
-                        // Sideways the heading costs a row the layout cannot spare.
-                        if (!compact) {
-                            Text(
-                                stringResource(R.string.menu_slots),
-                                style = MaterialTheme.typography.labelLarge,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                            Spacer(Modifier.height(8.dp))
-                        }
-                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            TextButton(onClick = { firstSlot = 1 }, enabled = firstSlot != 1 && !busy) {
-                                Text(stringResource(R.string.state_sync_slot_range, 1, 4))
+                        Row(
+                            Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            if (!compact) {
+                                Text(
+                                    stringResource(R.string.menu_slots),
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
                             }
-                            TextButton(onClick = { firstSlot = 5 }, enabled = firstSlot != 5 && !busy) {
-                                Text(stringResource(R.string.state_sync_slot_range, 5, 8))
+                            Surface(
+                                shape = RoundedCornerShape(12.dp),
+                                color = StageDeck,
+                                border = BorderStroke(1.dp, StageButtonBorder.copy(alpha = 0.5f)),
+                            ) {
+                                Row(Modifier.padding(3.dp)) {
+                                    Segment(
+                                        label = stringResource(R.string.state_sync_slot_range, 1, 4),
+                                        selected = firstSlot == 1,
+                                        onClick = { if (!busy) firstSlot = 1 },
+                                        horizontalPadding = 12.dp,
+                                    )
+                                    Segment(
+                                        label = stringResource(R.string.state_sync_slot_range, 5, 8),
+                                        selected = firstSlot == 5,
+                                        onClick = { if (!busy) firstSlot = 5 },
+                                        horizontalPadding = 12.dp,
+                                    )
+                                }
                             }
                         }
+                        Spacer(Modifier.height(6.dp))
                         if (compact) {
                             for (pair in (firstSlot..firstSlot + 3).chunked(2)) {
                                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                     for (slot in pair) {
                                         Box(Modifier.weight(1f)) {
-                                            SlotRow(slot, slots[slot], busy, { save(slot) }, { pendingLoad = slot },
-                                                onSync.takeIf { session.platform == "GBA" }?.let { { it(slot) } }, compact = true)
+                                            SlotRow(
+                                                slot, slots[slot], busy, { save(slot) }, { pendingLoad = slot },
+                                                onSync.takeIf { session.platform == "GBA" }?.let { { it(slot) } },
+                                                compact = true,
+                                            )
                                         }
                                     }
                                 }
                             }
                         } else {
                             for (slot in firstSlot..firstSlot + 3) {
-                                SlotRow(slot, slots[slot], busy, { save(slot) }, { pendingLoad = slot },
-                                    onSync.takeIf { session.platform == "GBA" }?.let { { it(slot) } })
+                                SlotRow(
+                                    slot, slots[slot], busy, { save(slot) }, { pendingLoad = slot },
+                                    onSync.takeIf { session.platform == "GBA" }?.let { { it(slot) } },
+                                )
                             }
                         }
                     }
                 }
 
                 Column(
-                    Modifier
-                        .padding(horizontal = if (compact) 18.dp else 20.dp, vertical = if (compact) 14.dp else 20.dp),
+                    Modifier.padding(
+                        horizontal = if (compact) 18.dp else 20.dp,
+                        vertical = if (compact) 14.dp else 20.dp,
+                    ),
                 ) {
                     header()
                     Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState())) {
-                        Spacer(Modifier.height(if (compact) 8.dp else 16.dp))
+                        Spacer(Modifier.height(if (compact) 10.dp else 16.dp))
                         if (!compact) {
-                            Text(stringResource(R.string.menu_speed), style = MaterialTheme.typography.labelLarge)
-                            Spacer(Modifier.height(4.dp))
+                            Text(
+                                stringResource(R.string.menu_speed),
+                                style = MaterialTheme.typography.labelLarge,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                            Spacer(Modifier.height(6.dp))
                         }
                         speedBlock()
-                        Spacer(Modifier.height(if (compact) 8.dp else 16.dp))
+                        Spacer(Modifier.height(if (compact) 10.dp else 18.dp))
                         slotsBlock()
                     }
                     if (notice != null) {
@@ -1264,13 +1509,13 @@ private fun PauseMenu(
                         )
                     }
 
-                    Spacer(Modifier.height(if (compact) 8.dp else 18.dp))
+                    Spacer(Modifier.height(if (compact) 10.dp else 18.dp))
                     Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                         Button(
                             onClick = onResume,
                             enabled = !busy,
-                            modifier = Modifier.weight(1f).height(if (compact) 46.dp else 52.dp),
-                            shape = RoundedCornerShape(16.dp),
+                            modifier = Modifier.weight(1f).height(if (compact) 46.dp else 50.dp),
+                            shape = RoundedCornerShape(14.dp),
                         ) {
                             Icon(Icons.Filled.PlayArrow, contentDescription = null, modifier = Modifier.size(18.dp))
                             Spacer(Modifier.width(6.dp))
@@ -1279,9 +1524,9 @@ private fun PauseMenu(
                         OutlinedButton(
                             onClick = onExit,
                             enabled = !busy,
-                            modifier = Modifier.weight(1f).height(if (compact) 46.dp else 52.dp),
-                            shape = RoundedCornerShape(16.dp),
-                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                            modifier = Modifier.weight(1f).height(if (compact) 46.dp else 50.dp),
+                            shape = RoundedCornerShape(14.dp),
+                            border = BorderStroke(1.dp, StageButtonBorder),
                         ) {
                             Text(stringResource(R.string.menu_library))
                         }
@@ -1330,18 +1575,24 @@ private fun PauseMenu(
 }
 
 @Composable
-private fun Segment(label: String, selected: Boolean, onClick: () -> Unit) {
+private fun Segment(
+    label: String,
+    selected: Boolean,
+    onClick: () -> Unit,
+    horizontalPadding: Dp = 15.dp,
+) {
     Surface(
         onClick = onClick,
-        shape = RoundedCornerShape(12.dp),
+        shape = RoundedCornerShape(10.dp),
         color = if (selected) MaterialTheme.colorScheme.primary else Color.Transparent,
     ) {
         Text(
             label,
             style = MaterialTheme.typography.labelLarge,
+            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
             color = if (selected) MaterialTheme.colorScheme.onPrimary
             else MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.padding(horizontal = 16.dp, vertical = 7.dp),
+            modifier = Modifier.padding(horizontal = horizontalPadding, vertical = 6.dp),
         )
     }
 }
@@ -1361,10 +1612,21 @@ private fun SlotRow(
         else DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.SHORT).format(Date(it.savedAt))
     }
     val text: @Composable RowScope.() -> Unit = {
+        Box(
+            Modifier
+                .size(8.dp)
+                .clip(CircleShape)
+                .background(
+                    if (info != null) MaterialTheme.colorScheme.primary
+                    else MaterialTheme.colorScheme.outline.copy(alpha = 0.5f),
+                ),
+        )
+        Spacer(Modifier.width(10.dp))
         Column(Modifier.weight(1f)) {
             Text(
                 stringResource(R.string.menu_slot, slot),
                 style = MaterialTheme.typography.bodyMedium,
+                fontWeight = FontWeight.Medium,
             )
             Text(
                 stamp ?: stringResource(R.string.menu_slot_empty),
@@ -1377,11 +1639,17 @@ private fun SlotRow(
 
     Surface(
         modifier = Modifier.fillMaxWidth().padding(vertical = 3.dp),
-        shape = RoundedCornerShape(16.dp),
-        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+        shape = RoundedCornerShape(14.dp),
+        color = StageDeck.copy(alpha = 0.82f),
+        border = BorderStroke(1.dp, StageButtonBorder.copy(alpha = 0.45f)),
     ) {
         Row(
-            Modifier.padding(start = 12.dp, end = 4.dp, top = if (compact) 0.dp else 4.dp, bottom = if (compact) 0.dp else 4.dp),
+            Modifier.padding(
+                start = 12.dp,
+                end = 4.dp,
+                top = if (compact) 2.dp else 4.dp,
+                bottom = if (compact) 2.dp else 4.dp,
+            ),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             text()
@@ -1392,11 +1660,11 @@ private fun SlotRow(
                 Text(stringResource(R.string.menu_slot_load))
             }
             if (onSync != null && compact) {
-                IconButton(onClick = onSync, enabled = !busy, modifier = Modifier.size(42.dp)) {
-                    Icon(Icons.Filled.Sync, contentDescription = stringResource(R.string.state_sync_action))
+                IconButton(onClick = onSync, enabled = !busy, modifier = Modifier.size(40.dp)) {
+                    Icon(Icons.Filled.Sync, contentDescription = stringResource(R.string.state_sync_action), modifier = Modifier.size(18.dp))
                 }
             } else if (onSync != null) {
-                TextButton(onClick = onSync, enabled = !busy, contentPadding = PaddingValues(horizontal = 4.dp)) {
+                TextButton(onClick = onSync, enabled = !busy, contentPadding = PaddingValues(horizontal = 6.dp)) {
                     Text(stringResource(R.string.state_sync_action))
                 }
             }

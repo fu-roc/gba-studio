@@ -5,7 +5,10 @@ import com.journeyapps.barcodescanner.ScanOptions
 
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -24,13 +27,24 @@ import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.FileDownload
+import androidx.compose.material.icons.filled.FileUpload
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.Star
+import androidx.compose.material.icons.filled.StarBorder
+import androidx.compose.material.icons.filled.Sync
 import androidx.compose.material.icons.filled.VideogameAsset
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -40,12 +54,17 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.SnackbarHost
-import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -54,12 +73,19 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -68,6 +94,8 @@ import com.gbastudio.android.data.Game
 import com.gbastudio.android.data.ImportFailure
 import java.text.DateFormat
 import java.util.Date
+
+private enum class LibraryFilter { ALL, FAVORITES, GBA, GB, GBC }
 
 @Composable
 fun LibraryRoute(
@@ -79,9 +107,9 @@ fun LibraryRoute(
     val recent by viewModel.mostRecent.collectAsStateWithLifecycle()
     val state by viewModel.uiState.collectAsStateWithLifecycle()
 
-    // SAF picker: a single ROM, no MIME filter because .gba has no registered type.
-    val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-        if (uri != null) viewModel.importRom(uri)
+    // SAF picker supporting single or multi-select ROM import.
+    val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
+        if (uris.isNotEmpty()) viewModel.importRoms(uris)
     }
     val savePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument(), viewModel::importBattery)
     val saveExporter = rememberLauncherForActivityResult(
@@ -99,6 +127,10 @@ fun LibraryRoute(
         state = state,
         onImport = { if (!state.busy && !state.importing) picker.launch(arrayOf("*/*")) },
         onOpenGame = { if (!state.busy && !state.importing) onOpenGame(it) },
+        onToggleFavorite = viewModel::toggleFavorite,
+        onRequestRename = viewModel::requestRename,
+        onCancelRename = viewModel::cancelRename,
+        onConfirmRename = viewModel::confirmRename,
         onRequestDelete = viewModel::requestDelete,
         onCancelDelete = viewModel::cancelDelete,
         onConfirmDelete = viewModel::confirmDelete,
@@ -125,13 +157,13 @@ fun LibraryRoute(
                         Text(stringResource(if (manual) R.string.sync_hide_manual else R.string.sync_manual))
                     }
                     if (manual) {
-                        androidx.compose.material3.OutlinedTextField(
+                        OutlinedTextField(
                             value = code,
                             onValueChange = { code = it },
                             label = { Text(stringResource(R.string.sync_pairing)) },
                             enabled = !state.busy,
                             singleLine = true,
-                            visualTransformation = androidx.compose.ui.text.input.PasswordVisualTransformation(),
+                            visualTransformation = PasswordVisualTransformation(),
                         )
                         TextButton(enabled = code.isNotBlank() && !state.busy, onClick = { viewModel.sync(code, false) }) {
                             Text(stringResource(R.string.sync_receive_pc))
@@ -198,6 +230,10 @@ fun LibraryScreen(
     state: LibraryUiState,
     onImport: () -> Unit,
     onOpenGame: (Game) -> Unit,
+    onToggleFavorite: (Game) -> Unit,
+    onRequestRename: (Game) -> Unit,
+    onCancelRename: () -> Unit,
+    onConfirmRename: (String) -> Unit,
     onRequestDelete: (Game) -> Unit,
     onCancelDelete: () -> Unit,
     onConfirmDelete: () -> Unit,
@@ -208,15 +244,50 @@ fun LibraryScreen(
     onSyncBattery: (Game) -> Unit,
 ) {
     val snackbar = remember { SnackbarHostState() }
+    var searchQuery by rememberSaveable { mutableStateOf("") }
+    var activeFilter by rememberSaveable { mutableStateOf(LibraryFilter.ALL) }
+
     val importSucceeded = state.message == "imported" || state.message == "already_present"
-    val successText = state.message?.takeIf { importSucceeded }?.let { messageText(it) }
+    val batchSnackbarText = state.batchResult?.let { (imported, skipped) ->
+        if (skipped == 0) stringResource(R.string.import_batch_done, imported)
+        else stringResource(R.string.import_batch_partial, imported, skipped)
+    }
+    val successText = batchSnackbarText
+        ?: state.message?.takeIf { importSucceeded }?.let { messageText(it) }
+
     LaunchedEffect(successText) {
         if (successText != null) {
             snackbar.showSnackbar(successText)
             onDismissMessage()
         }
     }
-    Scaffold(snackbarHost = { SnackbarHost(snackbar) }) { padding ->
+
+    val filteredGames = remember(games, searchQuery, activeFilter) {
+        val q = searchQuery.trim().lowercase()
+        games.filter { game ->
+            val matchesFilter = when (activeFilter) {
+                LibraryFilter.ALL -> true
+                LibraryFilter.FAVORITES -> game.isFavorite
+                LibraryFilter.GBA -> game.platform.equals("GBA", ignoreCase = true)
+                LibraryFilter.GB -> game.platform.equals("GB", ignoreCase = true)
+                LibraryFilter.GBC -> game.platform.equals("GBC", ignoreCase = true)
+            }
+            val matchesSearch = q.isEmpty() ||
+                gameTitle(game).lowercase().contains(q) ||
+                game.platform.lowercase().contains(q)
+            matchesFilter && matchesSearch
+        }
+    }
+
+    val availablePlatforms = remember(games) {
+        games.map { it.platform.uppercase() }.toSet()
+    }
+    val hasFavorites = remember(games) { games.any { it.isFavorite } }
+
+    Scaffold(
+        snackbarHost = { SnackbarHost(snackbar) },
+        containerColor = MaterialTheme.colorScheme.background,
+    ) { padding ->
         Box(Modifier.fillMaxSize().padding(padding)) {
             Column(Modifier.widthIn(max = 880.dp).fillMaxSize().align(Alignment.TopCenter)) {
                 LibraryHeader(
@@ -228,29 +299,62 @@ fun LibraryScreen(
                 if (games.isEmpty()) {
                     EmptyLibrary(onImport)
                 } else {
-                    LazyVerticalGrid(
-                        modifier = Modifier.fillMaxWidth().weight(1f),
-                        columns = GridCells.Adaptive(minSize = 140.dp),
-                        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 20.dp),
-                        horizontalArrangement = Arrangement.spacedBy(14.dp),
-                        verticalArrangement = Arrangement.spacedBy(14.dp),
-                    ) {
-                        if (recent != null) {
-                            item(span = { GridItemSpan(maxLineSpan) }) {
-                                ContinueCard(recent, onOpenGame)
+                    SearchAndFilterBar(
+                        query = searchQuery,
+                        onQueryChange = { searchQuery = it },
+                        activeFilter = activeFilter,
+                        onFilterChange = { activeFilter = it },
+                        showFavorites = hasFavorites,
+                        availablePlatforms = availablePlatforms,
+                    )
+                    if (filteredGames.isEmpty()) {
+                        EmptyFilteredState(
+                            onClear = {
+                                searchQuery = ""
+                                activeFilter = LibraryFilter.ALL
+                            },
+                        )
+                    } else {
+                        val continueGame = recent?.takeIf {
+                            searchQuery.isBlank() && activeFilter == LibraryFilter.ALL
+                        }
+                        LazyVerticalGrid(
+                            modifier = Modifier.fillMaxWidth().weight(1f),
+                            columns = GridCells.Adaptive(minSize = 152.dp),
+                            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 24.dp),
+                            horizontalArrangement = Arrangement.spacedBy(14.dp),
+                            verticalArrangement = Arrangement.spacedBy(14.dp),
+                        ) {
+                            if (continueGame != null) {
+                                item(span = { GridItemSpan(maxLineSpan) }) {
+                                    ContinueCard(continueGame, onOpenGame)
+                                }
                             }
-                        }
-                        item(span = { GridItemSpan(maxLineSpan) }) {
-                            SectionTitle(
-                                text = stringResource(R.string.library_all),
-                                count = games.size,
-                            )
-                        }
-                        items(games, key = { it.sha256 }) { game ->
-                            GameCard(
-                                game, onOpenGame, onRequestDelete, onImportBattery, onExportBattery, onSyncBattery,
-                                !state.busy && !state.importing,
-                            )
+                            item(span = { GridItemSpan(maxLineSpan) }) {
+                                SectionTitle(
+                                    text = when (activeFilter) {
+                                        LibraryFilter.FAVORITES -> stringResource(R.string.library_filter_favorites)
+                                        LibraryFilter.GBA -> "GBA"
+                                        LibraryFilter.GB -> "GB"
+                                        LibraryFilter.GBC -> "GBC"
+                                        LibraryFilter.ALL -> stringResource(R.string.library_all)
+                                    },
+                                    count = filteredGames.size,
+                                )
+                            }
+                            items(filteredGames, key = { it.sha256 }) { game ->
+                                GameCard(
+                                    game = game,
+                                    onOpen = onOpenGame,
+                                    onToggleFavorite = onToggleFavorite,
+                                    onRename = onRequestRename,
+                                    onDelete = onRequestDelete,
+                                    onImportBattery = onImportBattery,
+                                    onExportBattery = onExportBattery,
+                                    onSyncBattery = onSyncBattery,
+                                    actionsEnabled = !state.busy && !state.importing,
+                                )
+                            }
                         }
                     }
                 }
@@ -263,6 +367,7 @@ fun LibraryScreen(
                     Surface(
                         shape = RoundedCornerShape(20.dp),
                         color = MaterialTheme.colorScheme.surface,
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
                         tonalElevation = 6.dp,
                     ) {
                         Row(
@@ -272,7 +377,11 @@ fun LibraryScreen(
                             CircularProgressIndicator(Modifier.size(22.dp), strokeWidth = 2.5.dp)
                             Spacer(Modifier.width(16.dp))
                             Text(
-                                stringResource(R.string.library_importing),
+                                if (state.importTotal > 1) {
+                                    stringResource(R.string.library_importing_batch, state.importCurrent, state.importTotal)
+                                } else {
+                                    stringResource(R.string.library_importing)
+                                },
                                 style = MaterialTheme.typography.bodyLarge,
                             )
                         }
@@ -282,11 +391,39 @@ fun LibraryScreen(
         }
     }
 
+    state.pendingRename?.let { game ->
+        var text by remember(game.sha256) { mutableStateOf(gameTitle(game)) }
+        AlertDialog(
+            onDismissRequest = onCancelRename,
+            title = { Text(stringResource(R.string.library_rename_title)) },
+            text = {
+                OutlinedTextField(
+                    value = text,
+                    onValueChange = { text = it },
+                    label = { Text(stringResource(R.string.library_rename_label)) },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    enabled = text.isNotBlank(),
+                    onClick = { onConfirmRename(text) },
+                ) {
+                    Text(stringResource(R.string.action_save))
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = onCancelRename) { Text(stringResource(R.string.action_cancel)) }
+            },
+        )
+    }
+
     state.pendingDelete?.let { game ->
         AlertDialog(
             onDismissRequest = onCancelDelete,
             title = { Text(stringResource(R.string.library_delete_title)) },
-            text = { Text(stringResource(R.string.library_delete_body, game.displayName)) },
+            text = { Text(stringResource(R.string.library_delete_body, gameTitle(game))) },
             confirmButton = {
                 TextButton(onClick = onConfirmDelete) {
                     Text(
@@ -324,9 +461,24 @@ private fun LibraryHeader(
     onOpenSettings: () -> Unit,
 ) {
     Row(
-        Modifier.fillMaxWidth().padding(start = 16.dp, end = 8.dp, top = 4.dp, bottom = 4.dp),
+        Modifier.fillMaxWidth().padding(start = 16.dp, end = 10.dp, top = 10.dp, bottom = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
+        Surface(
+            shape = RoundedCornerShape(10.dp),
+            color = MaterialTheme.colorScheme.primary,
+            modifier = Modifier.size(34.dp),
+        ) {
+            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                Icon(
+                    Icons.Filled.VideogameAsset,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onPrimary,
+                    modifier = Modifier.size(20.dp),
+                )
+            }
+        }
+        Spacer(Modifier.width(10.dp))
         Text(
             stringResource(R.string.app_name),
             modifier = Modifier.weight(1f),
@@ -336,69 +488,219 @@ private fun LibraryHeader(
             overflow = TextOverflow.Ellipsis,
         )
         if (showImport) {
-            TextButton(onClick = onImport, enabled = actionsEnabled) {
-                Icon(Icons.Filled.Add, contentDescription = null, modifier = Modifier.size(18.dp))
-                Spacer(Modifier.width(4.dp))
-                Text(stringResource(R.string.library_import), maxLines = 1)
+            FilledTonalButton(
+                onClick = onImport,
+                enabled = actionsEnabled,
+                shape = RoundedCornerShape(12.dp),
+                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
+            ) {
+                Icon(Icons.Filled.Add, contentDescription = null, modifier = Modifier.size(17.dp))
+                Spacer(Modifier.width(5.dp))
+                Text(stringResource(R.string.library_import), maxLines = 1, style = MaterialTheme.typography.labelLarge)
             }
+            Spacer(Modifier.width(4.dp))
         }
-        IconButton(onClick = onOpenSettings, enabled = actionsEnabled, modifier = Modifier.size(48.dp)) {
+        IconButton(onClick = onOpenSettings, enabled = actionsEnabled, modifier = Modifier.size(44.dp)) {
             Icon(
                 Icons.Filled.Settings,
                 contentDescription = stringResource(R.string.action_settings),
-                tint = MaterialTheme.colorScheme.onBackground.copy(alpha = 0.72f),
+                tint = MaterialTheme.colorScheme.onBackground.copy(alpha = 0.75f),
                 modifier = Modifier.size(22.dp),
             )
         }
     }
 }
 
-/** The one game the player is most likely to want: big, tappable, with art. */
+@Composable
+private fun SearchAndFilterBar(
+    query: String,
+    onQueryChange: (String) -> Unit,
+    activeFilter: LibraryFilter,
+    onFilterChange: (LibraryFilter) -> Unit,
+    showFavorites: Boolean,
+    availablePlatforms: Set<String>,
+) {
+    Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp)) {
+        Surface(
+            shape = RoundedCornerShape(14.dp),
+            color = MaterialTheme.colorScheme.surface,
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+            modifier = Modifier.fillMaxWidth().height(44.dp),
+        ) {
+            Row(
+                Modifier.fillMaxSize().padding(horizontal = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Icon(
+                    Icons.Filled.Search,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(18.dp),
+                )
+                Spacer(Modifier.width(8.dp))
+                Box(Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
+                    if (query.isEmpty()) {
+                        Text(
+                            stringResource(R.string.library_search_hint),
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
+                        )
+                    }
+                    BasicTextField(
+                        value = query,
+                        onValueChange = onQueryChange,
+                        singleLine = true,
+                        textStyle = MaterialTheme.typography.bodyMedium.copy(
+                            color = MaterialTheme.colorScheme.onSurface,
+                        ),
+                        cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+                if (query.isNotEmpty()) {
+                    IconButton(onClick = { onQueryChange("") }, modifier = Modifier.size(32.dp)) {
+                        Icon(
+                            Icons.Filled.Close,
+                            contentDescription = stringResource(R.string.library_search_clear),
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(16.dp),
+                        )
+                    }
+                }
+            }
+        }
+        Spacer(Modifier.height(8.dp))
+        Row(
+            Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            LibraryFilterChip(
+                label = stringResource(R.string.library_filter_all),
+                selected = activeFilter == LibraryFilter.ALL,
+                onClick = { onFilterChange(LibraryFilter.ALL) },
+            )
+            if (showFavorites || activeFilter == LibraryFilter.FAVORITES) {
+                LibraryFilterChip(
+                    label = stringResource(R.string.library_filter_favorites),
+                    selected = activeFilter == LibraryFilter.FAVORITES,
+                    onClick = { onFilterChange(LibraryFilter.FAVORITES) },
+                )
+            }
+            if ("GBA" in availablePlatforms && availablePlatforms.size > 1) {
+                LibraryFilterChip(
+                    label = "GBA",
+                    selected = activeFilter == LibraryFilter.GBA,
+                    onClick = { onFilterChange(LibraryFilter.GBA) },
+                )
+            }
+            if ("GBC" in availablePlatforms && availablePlatforms.size > 1) {
+                LibraryFilterChip(
+                    label = "GBC",
+                    selected = activeFilter == LibraryFilter.GBC,
+                    onClick = { onFilterChange(LibraryFilter.GBC) },
+                )
+            }
+            if ("GB" in availablePlatforms && availablePlatforms.size > 1) {
+                LibraryFilterChip(
+                    label = "GB",
+                    selected = activeFilter == LibraryFilter.GB,
+                    onClick = { onFilterChange(LibraryFilter.GB) },
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun LibraryFilterChip(
+    label: String,
+    selected: Boolean,
+    onClick: () -> Unit,
+) {
+    FilterChip(
+        selected = selected,
+        onClick = onClick,
+        label = { Text(label, style = MaterialTheme.typography.labelLarge) },
+        shape = RoundedCornerShape(10.dp),
+        colors = FilterChipDefaults.filterChipColors(
+            selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
+            selectedLabelColor = MaterialTheme.colorScheme.onPrimaryContainer,
+        ),
+        border = FilterChipDefaults.filterChipBorder(
+            enabled = true,
+            selected = selected,
+            borderColor = MaterialTheme.colorScheme.outlineVariant,
+            selectedBorderColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.35f),
+        ),
+    )
+}
+
+/** The one game the player is most likely to want: big, tappable, with cartridge art. */
 @Composable
 private fun ContinueCard(game: Game, onOpen: (Game) -> Unit) {
     Card(
         onClick = { onOpen(game) },
         shape = RoundedCornerShape(22.dp),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-        elevation = CardDefaults.cardElevation(defaultElevation = 2.dp),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+        elevation = CardDefaults.cardElevation(defaultElevation = 1.dp),
     ) {
         Row(
-            Modifier.fillMaxWidth().padding(12.dp),
+            Modifier.fillMaxWidth().padding(14.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            GameArtwork(game.sha256, Modifier.size(72.dp), corner = 14)
+            GameArtwork(
+                sha256 = game.sha256,
+                modifier = Modifier.size(width = 88.dp, height = 68.dp),
+                corner = 14,
+                platform = game.platform,
+            )
             Spacer(Modifier.width(14.dp))
             Column(Modifier.weight(1f)) {
-                Text(
-                    stringResource(R.string.library_recent),
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.primary,
-                )
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        stringResource(R.string.library_recent),
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.primary,
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    Surface(
+                        shape = RoundedCornerShape(6.dp),
+                        color = MaterialTheme.colorScheme.primaryContainer,
+                    ) {
+                        Text(
+                            game.platform,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onPrimaryContainer,
+                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp),
+                        )
+                    }
+                }
                 Spacer(Modifier.height(4.dp))
                 Text(
                     gameTitle(game),
                     style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.SemiBold,
+                    fontWeight = FontWeight.Bold,
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
                 )
-                Spacer(Modifier.height(6.dp))
+                Spacer(Modifier.height(4.dp))
                 Text(
                     lastPlayed(game),
                     style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
-            Spacer(Modifier.width(8.dp))
+            Spacer(Modifier.width(10.dp))
             Surface(
                 shape = CircleShape,
                 color = MaterialTheme.colorScheme.primary,
-                modifier = Modifier.size(48.dp),
+                modifier = Modifier.size(46.dp),
             ) {
                 Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                     Icon(
                         Icons.Filled.PlayArrow,
-                        contentDescription = null,
+                        contentDescription = stringResource(R.string.library_continue),
                         tint = MaterialTheme.colorScheme.onPrimary,
                         modifier = Modifier.size(26.dp),
                     )
@@ -417,8 +719,8 @@ private fun SectionTitle(text: String, count: Int) {
         Text(
             text,
             style = MaterialTheme.typography.titleSmall,
-            fontWeight = FontWeight.SemiBold,
-            color = MaterialTheme.colorScheme.onBackground.copy(alpha = 0.72f),
+            fontWeight = FontWeight.Bold,
+            color = MaterialTheme.colorScheme.onBackground.copy(alpha = 0.80f),
         )
         Spacer(Modifier.width(8.dp))
         Surface(
@@ -439,6 +741,8 @@ private fun SectionTitle(text: String, count: Int) {
 private fun GameCard(
     game: Game,
     onOpen: (Game) -> Unit,
+    onToggleFavorite: (Game) -> Unit,
+    onRename: (Game) -> Unit,
     onDelete: (Game) -> Unit,
     onImportBattery: (Game) -> Unit,
     onExportBattery: (Game) -> Unit,
@@ -448,49 +752,114 @@ private fun GameCard(
     var menuOpen by remember { mutableStateOf(false) }
     Card(
         onClick = { onOpen(game) },
-        shape = RoundedCornerShape(20.dp),
+        shape = RoundedCornerShape(18.dp),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-        elevation = CardDefaults.cardElevation(defaultElevation = 1.dp),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+        elevation = CardDefaults.cardElevation(defaultElevation = 0.5.dp),
     ) {
         Column {
             Box {
                 GameArtwork(
-                    game.sha256,
-                    Modifier.fillMaxWidth().aspectRatio(1.7f),
-                    corner = 20,
+                    sha256 = game.sha256,
+                    modifier = Modifier.fillMaxWidth().aspectRatio(1.62f),
+                    corner = 18,
+                    platform = game.platform,
                 )
                 PlatformPill(game.platform, Modifier.align(Alignment.BottomStart).padding(10.dp))
-                Box(Modifier.align(Alignment.TopEnd).padding(6.dp)) {
-                    Surface(shape = CircleShape, color = Color.Black.copy(alpha = 0.26f)) {
-                        IconButton(onClick = { menuOpen = true }, enabled = actionsEnabled, modifier = Modifier.size(48.dp)) {
+
+                // Quick favorite toggle on the cartridge card.
+                Surface(
+                    shape = CircleShape,
+                    color = Color.Black.copy(alpha = 0.30f),
+                    modifier = Modifier.align(Alignment.TopStart).padding(8.dp),
+                ) {
+                    IconButton(
+                        onClick = { onToggleFavorite(game) },
+                        enabled = actionsEnabled,
+                        modifier = Modifier.size(34.dp),
+                    ) {
+                        Icon(
+                            imageVector = if (game.isFavorite) Icons.Filled.Star else Icons.Filled.StarBorder,
+                            contentDescription = stringResource(
+                                if (game.isFavorite) R.string.library_favorite_remove else R.string.library_favorite_add,
+                            ),
+                            tint = if (game.isFavorite) MaterialTheme.colorScheme.secondary else Color.White.copy(alpha = 0.85f),
+                            modifier = Modifier.size(18.dp),
+                        )
+                    }
+                }
+
+                Box(Modifier.align(Alignment.TopEnd).padding(8.dp)) {
+                    Surface(shape = CircleShape, color = Color.Black.copy(alpha = 0.30f)) {
+                        IconButton(
+                            onClick = { menuOpen = true },
+                            enabled = actionsEnabled,
+                            modifier = Modifier.size(34.dp),
+                        ) {
                             Icon(
                                 Icons.Filled.MoreVert,
                                 contentDescription = stringResource(R.string.action_more),
                                 tint = Color.White,
-                                modifier = Modifier.size(20.dp),
+                                modifier = Modifier.size(18.dp),
                             )
                         }
                     }
                     DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
                         if (game.platform.equals("GBA", ignoreCase = true)) {
                             DropdownMenuItem(
+                                leadingIcon = { Icon(Icons.Filled.Sync, contentDescription = null, modifier = Modifier.size(18.dp)) },
                                 text = { Text(stringResource(R.string.sync_title)) },
                                 onClick = { menuOpen = false; onSyncBattery(game) },
                                 enabled = actionsEnabled,
                             )
                             DropdownMenuItem(
+                                leadingIcon = { Icon(Icons.Filled.FileDownload, contentDescription = null, modifier = Modifier.size(18.dp)) },
                                 text = { Text(stringResource(R.string.battery_import)) },
                                 onClick = { menuOpen = false; onImportBattery(game) },
                                 enabled = actionsEnabled,
                             )
                             DropdownMenuItem(
+                                leadingIcon = { Icon(Icons.Filled.FileUpload, contentDescription = null, modifier = Modifier.size(18.dp)) },
                                 text = { Text(stringResource(R.string.battery_export)) },
                                 onClick = { menuOpen = false; onExportBattery(game) },
                                 enabled = actionsEnabled,
                             )
+                            HorizontalDivider()
                         }
                         DropdownMenuItem(
-                            text = { Text(stringResource(R.string.action_delete)) },
+                            leadingIcon = {
+                                Icon(
+                                    if (game.isFavorite) Icons.Filled.Star else Icons.Filled.StarBorder,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                            },
+                            text = {
+                                Text(
+                                    stringResource(
+                                        if (game.isFavorite) R.string.library_favorite_remove else R.string.library_favorite_add,
+                                    ),
+                                )
+                            },
+                            onClick = { menuOpen = false; onToggleFavorite(game) },
+                            enabled = actionsEnabled,
+                        )
+                        DropdownMenuItem(
+                            leadingIcon = { Icon(Icons.Filled.Edit, contentDescription = null, modifier = Modifier.size(18.dp)) },
+                            text = { Text(stringResource(R.string.library_rename)) },
+                            onClick = { menuOpen = false; onRename(game) },
+                            enabled = actionsEnabled,
+                        )
+                        DropdownMenuItem(
+                            leadingIcon = {
+                                Icon(
+                                    Icons.Filled.Delete,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.error,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                            },
+                            text = { Text(stringResource(R.string.action_delete), color = MaterialTheme.colorScheme.error) },
                             onClick = { menuOpen = false; onDelete(game) },
                             enabled = actionsEnabled,
                         )
@@ -510,7 +879,7 @@ private fun GameCard(
                 Text(
                     subtitle(game),
                     style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.55f),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
@@ -531,7 +900,7 @@ private fun PlatformPill(platform: String, modifier: Modifier = Modifier) {
     Surface(
         modifier = modifier,
         shape = RoundedCornerShape(8.dp),
-        color = Color.Black.copy(alpha = 0.42f),
+        color = Color.Black.copy(alpha = 0.50f),
     ) {
         Text(
             platform,
@@ -544,52 +913,130 @@ private fun PlatformPill(platform: String, modifier: Modifier = Modifier) {
 }
 
 @Composable
-private fun EmptyLibrary(onImport: () -> Unit) {
+private fun EmptyFilteredState(onClear: () -> Unit) {
     Column(
         Modifier.fillMaxSize().padding(horizontal = 32.dp),
         verticalArrangement = Arrangement.Center,
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        // A stack of empty cartridge slots, drawn from the theme rather than
-        // shipped as an image.
-        Box(Modifier.size(width = 148.dp, height = 108.dp), contentAlignment = Alignment.Center) {
-            Surface(
-                modifier = Modifier.fillMaxSize(),
-                shape = RoundedCornerShape(24.dp),
-                color = MaterialTheme.colorScheme.primary.copy(alpha = 0.10f),
-            ) {}
-            Surface(
-                shape = CircleShape,
-                color = MaterialTheme.colorScheme.primary.copy(alpha = 0.16f),
-                modifier = Modifier.size(72.dp),
-            ) {
-                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                    Icon(
-                        Icons.Filled.VideogameAsset,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.size(38.dp),
-                    )
-                }
-            }
+        Icon(
+            Icons.Filled.Search,
+            contentDescription = null,
+            tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.45f),
+            modifier = Modifier.size(48.dp),
+        )
+        Spacer(Modifier.height(14.dp))
+        Text(
+            stringResource(R.string.library_empty_filtered_title),
+            style = MaterialTheme.typography.titleMedium,
+            fontWeight = FontWeight.Bold,
+        )
+        Spacer(Modifier.height(6.dp))
+        Text(
+            stringResource(R.string.library_empty_filtered_body),
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            textAlign = TextAlign.Center,
+        )
+        Spacer(Modifier.height(16.dp))
+        FilledTonalButton(onClick = onClear, shape = RoundedCornerShape(12.dp)) {
+            Text(stringResource(R.string.library_search_clear))
         }
-        Spacer(Modifier.height(28.dp))
+    }
+}
+
+@Composable
+private fun EmptyLibrary(onImport: () -> Unit) {
+    val bodyColor = MaterialTheme.colorScheme.primaryContainer
+    val screenColor = Color(0xFF19231E)
+    val accentColor = MaterialTheme.colorScheme.primary
+    val buttonColor = MaterialTheme.colorScheme.tertiary
+
+    Column(
+        Modifier.fillMaxSize().padding(horizontal = 32.dp),
+        verticalArrangement = Arrangement.Center,
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        // Retro handheld hero illustration drawn in vector canvas.
+        Canvas(Modifier.size(width = 200.dp, height = 114.dp)) {
+            val w = size.width
+            val h = size.height
+            // Handheld shell
+            drawRoundRect(
+                color = bodyColor,
+                topLeft = Offset.Zero,
+                size = Size(w, h),
+                cornerRadius = CornerRadius(h * 0.28f),
+            )
+            // Center screen bezel
+            val sw = w * 0.46f
+            val sh = h * 0.62f
+            val sx = (w - sw) / 2f
+            val sy = (h - sh) / 2f
+            drawRoundRect(
+                color = screenColor,
+                topLeft = Offset(sx, sy),
+                size = Size(sw, sh),
+                cornerRadius = CornerRadius(12f),
+            )
+            // Pixel sunset glow inside screen
+            drawCircle(
+                color = Color(0xFFF1C487),
+                radius = sh * 0.22f,
+                center = Offset(sx + sw * 0.5f, sy + sh * 0.58f),
+            )
+            drawRect(
+                color = Color(0xFF284334),
+                topLeft = Offset(sx + 6f, sy + sh * 0.62f),
+                size = Size(sw - 12f, sh * 0.30f),
+            )
+            // Left D-pad
+            val dx = w * 0.14f
+            val dy = h * 0.48f
+            val arm = h * 0.26f
+            val thick = arm * 0.34f
+            drawRoundRect(
+                color = accentColor,
+                topLeft = Offset(dx - arm / 2f, dy - thick / 2f),
+                size = Size(arm, thick),
+                cornerRadius = CornerRadius(4f),
+            )
+            drawRoundRect(
+                color = accentColor,
+                topLeft = Offset(dx - thick / 2f, dy - arm / 2f),
+                size = Size(thick, arm),
+                cornerRadius = CornerRadius(4f),
+            )
+            // Right B / A buttons
+            drawCircle(
+                color = accentColor,
+                radius = h * 0.085f,
+                center = Offset(w * 0.82f, h * 0.58f),
+            )
+            drawCircle(
+                color = buttonColor,
+                radius = h * 0.085f,
+                center = Offset(w * 0.89f, h * 0.42f),
+            )
+        }
+        Spacer(Modifier.height(26.dp))
         Text(
             stringResource(R.string.library_empty_title),
             style = MaterialTheme.typography.headlineSmall,
             fontWeight = FontWeight.Bold,
+            textAlign = TextAlign.Center,
         )
         Spacer(Modifier.height(10.dp))
         Text(
             stringResource(R.string.library_empty_body),
             style = MaterialTheme.typography.bodyMedium,
-            color = MaterialTheme.colorScheme.onBackground.copy(alpha = 0.66f),
-            textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            textAlign = TextAlign.Center,
         )
-        Spacer(Modifier.height(28.dp))
+        Spacer(Modifier.height(26.dp))
         Button(
             onClick = onImport,
-            shape = RoundedCornerShape(16.dp),
+            shape = RoundedCornerShape(14.dp),
             contentPadding = PaddingValues(horizontal = 28.dp, vertical = 14.dp),
         ) {
             Icon(Icons.Filled.Add, contentDescription = null, modifier = Modifier.size(18.dp))
@@ -600,7 +1047,7 @@ private fun EmptyLibrary(onImport: () -> Unit) {
         Text(
             stringResource(R.string.library_formats),
             style = MaterialTheme.typography.labelSmall,
-            color = MaterialTheme.colorScheme.onBackground.copy(alpha = 0.42f),
+            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.65f),
         )
     }
 }
@@ -626,7 +1073,6 @@ private val yearPattern = Regex("\\s*\\d{4}\\s*年?")
 @Composable
 private fun lastPlayed(game: Game): String {
     val played = game.lastPlayedAt ?: return stringResource(R.string.library_never_played)
-    // Year-free so "Last played Dec 1, 6:33 PM" fits on one line in the card.
     val stamp = DateFormat.getDateTimeInstance(DateFormat.MEDIUM, DateFormat.SHORT)
         .format(Date(played))
         .replace(yearPattern, "")
@@ -642,7 +1088,6 @@ private fun subtitle(game: Game): String {
     val whenText = if (played == null) {
         stringResource(R.string.library_never_played)
     } else {
-        // The year is noise on a card: the shelf only ever holds recent play.
         DateFormat.getDateTimeInstance(DateFormat.MEDIUM, DateFormat.SHORT)
             .format(Date(played))
             .replace(yearPattern, "")
