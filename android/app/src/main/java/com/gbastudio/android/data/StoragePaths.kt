@@ -11,6 +11,7 @@ import java.io.File
  *   saves/<romSha256>/battery.sav
  *   saves/<romSha256>/battery.bak
  *   saves/<romSha256>/slot-1..8.state
+ *   saves/<romSha256>/slot-quick.state
  */
 class StoragePaths(private val filesDir: File) {
 
@@ -30,6 +31,8 @@ class StoragePaths(private val filesDir: File) {
     fun batteryBackupFile(sha: String): File = File(saveDir(sha), "battery.bak")
 
     fun stateFile(sha: String, slot: Int): File = File(saveDir(sha), "slot-$slot.state")
+
+    fun quickStateFile(sha: String): File = File(saveDir(sha), "slot-quick.state")
 
     fun incomingFile(id: String): File = File(incomingDir, "$id.part")
 

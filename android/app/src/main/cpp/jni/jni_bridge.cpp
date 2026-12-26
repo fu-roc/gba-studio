@@ -220,6 +220,22 @@ Java_com_gbastudio_android_session_NativeBridge_nativeSetFastForwardAudio(
 }
 
 JNIEXPORT void JNICALL
+Java_com_gbastudio_android_session_NativeBridge_nativeSetVideoFilter(
+    JNIEnv*, jclass, jlong handle, jint mode) {
+  if (auto session = Find(handle)) {
+    session->core.SetVideoFilter(mode);
+    session->renderer.SetVideoFilter(mode);
+  }
+}
+
+JNIEXPORT jboolean JNICALL
+Java_com_gbastudio_android_session_NativeBridge_nativeReset(JNIEnv*, jclass, jlong handle) {
+  auto session = Find(handle);
+  if (!session) return JNI_FALSE;
+  return session->core.Reset() ? JNI_TRUE : JNI_FALSE;
+}
+
+JNIEXPORT void JNICALL
 Java_com_gbastudio_android_session_NativeBridge_nativeSetInput(JNIEnv*, jclass, jlong handle,
                                                                jint mask) {
   if (auto session = Find(handle)) {

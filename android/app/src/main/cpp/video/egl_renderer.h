@@ -10,9 +10,16 @@
 #include <vector>
 
 struct ANativeWindow;
+typedef int GLint;
 typedef unsigned int GLuint;
 
 namespace gbastudio {
+
+enum VideoFilterMode : int {
+  VIDEO_FILTER_PIXELATED = 0,
+  VIDEO_FILTER_LCD_GRID = 1,
+  VIDEO_FILTER_SMOOTH = 2,
+};
 
 class EmulatorCore;
 
@@ -31,6 +38,9 @@ class EglRenderer {
   void Start();
   void Stop();
 
+  void SetVideoFilter(int mode);
+  int videoFilter() const { return videoFilter_.load(std::memory_order_acquire); }
+
   bool hasSurface() const { return surfaceGeneration_.load(std::memory_order_acquire) != 0; }
 
  private:
@@ -44,6 +54,8 @@ class EglRenderer {
   std::thread thread_;
   std::atomic<bool> running_{false};
   std::atomic<int> surfaceGeneration_{0};
+  std::atomic<int> videoFilter_{VIDEO_FILTER_PIXELATED};
+  std::atomic<bool> filterDirty_{false};
 
   std::mutex surfaceMutex_;
   ANativeWindow* pendingWindow_ = nullptr;
@@ -58,6 +70,12 @@ class EglRenderer {
   GLuint program_ = 0;
   GLuint texture_ = 0;
   GLuint vertexBuffer_ = 0;
+  GLint aPositionLoc_ = -1;
+  GLint aTexCoordLoc_ = -1;
+  GLint uTextureLoc_ = -1;
+  GLint uFilterModeLoc_ = -1;
+  GLint uTexSizeLoc_ = -1;
+  GLint uOutputSizeLoc_ = -1;
   int textureWidth_ = 0;
   int textureHeight_ = 0;
   unsigned viewWidth_ = 0;

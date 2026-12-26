@@ -1,13 +1,11 @@
 package com.gbastudio.android.ui.library
 
-import com.journeyapps.barcodescanner.ScanContract
-import com.journeyapps.barcodescanner.ScanOptions
-
+import android.text.format.Formatter
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -15,10 +13,10 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -31,33 +29,14 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Add
-import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.Delete
-import androidx.compose.material.icons.filled.Edit
-import androidx.compose.material.icons.filled.FileDownload
-import androidx.compose.material.icons.filled.FileUpload
-import androidx.compose.material.icons.filled.MoreVert
-import androidx.compose.material.icons.filled.PlayArrow
-import androidx.compose.material.icons.filled.Search
-import androidx.compose.material.icons.filled.Settings
-import androidx.compose.material.icons.filled.Star
-import androidx.compose.material.icons.filled.StarBorder
-import androidx.compose.material.icons.filled.Sync
-import androidx.compose.material.icons.filled.VideogameAsset
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Button
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
-import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -69,6 +48,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -77,37 +57,76 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.geometry.CornerRadius
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.core.os.ConfigurationCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.gbastudio.android.R
+import com.gbastudio.android.data.AppUpdateChecker
 import com.gbastudio.android.data.Game
+import com.gbastudio.android.data.GameSaveSummary
 import com.gbastudio.android.data.ImportFailure
+import com.gbastudio.android.data.SettingsRepository
+import com.gbastudio.android.data.UpdateCheckState
+import com.gbastudio.android.data.UpdateReleaseInfo
+import com.gbastudio.android.ui.sync.GuidedSyncBottomSheet
+import com.gbastudio.android.ui.sync.SyncSheetState
+import com.gbastudio.android.ui.theme.StudioBrandBadge
+import com.gbastudio.android.ui.theme.StudioHairlineDivider
+import com.gbastudio.android.ui.theme.StudioIcons
+import com.gbastudio.android.ui.theme.StudioSectionLabel
+import com.gbastudio.android.ui.theme.StudioSurfaceCard
+import com.gbastudio.android.ui.theme.StudioTheme
+import com.gbastudio.android.ui.update.UpdateReleaseDialog
+import com.gbastudio.android.ui.update.openExternalUpdateUrl
+import com.journeyapps.barcodescanner.ScanContract
+import com.journeyapps.barcodescanner.ScanOptions
 import java.text.DateFormat
 import java.util.Date
-
-private enum class LibraryFilter { ALL, FAVORITES, GBA, GB, GBC }
+import java.util.Locale
 
 @Composable
 fun LibraryRoute(
     viewModel: LibraryViewModel,
+    updateChecker: AppUpdateChecker,
+    settingsRepository: SettingsRepository,
     onOpenGame: (Game) -> Unit,
     onOpenSettings: () -> Unit,
 ) {
     val games by viewModel.games.collectAsStateWithLifecycle()
     val recent by viewModel.mostRecent.collectAsStateWithLifecycle()
+    val saveSummaries by viewModel.saveSummaries.collectAsStateWithLifecycle()
     val state by viewModel.uiState.collectAsStateWithLifecycle()
+    val updateState by updateChecker.state.collectAsStateWithLifecycle()
+    val appSettings by settingsRepository.settings.collectAsStateWithLifecycle()
+    val availableUpdate = (updateState as? UpdateCheckState.Available)
+        ?.takeIf { appSettings.dismissedUpdateVersion != it.release.versionName }
+    var showUpdateDialog by rememberSaveable { mutableStateOf(false) }
+    var externalNotice by remember { mutableStateOf<String?>(null) }
+    val context = LocalContext.current
+    val browserErrorText = stringResource(R.string.update_error_open_browser)
 
-    // SAF picker supporting single or multi-select ROM import.
+    // Refresh save badges when returning from a game session.
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner, viewModel) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                viewModel.refreshSaveSummaries()
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
         if (uris.isNotEmpty()) viewModel.importRoms(uris)
     }
@@ -124,7 +143,15 @@ fun LibraryRoute(
     LibraryScreen(
         games = games,
         recent = recent,
+        saveSummaries = saveSummaries,
         state = state,
+        availableUpdate = availableUpdate?.release,
+        externalNotice = externalNotice,
+        onConsumeExternalNotice = { externalNotice = null },
+        onOpenUpdateDialog = { showUpdateDialog = true },
+        onDismissUpdate = {
+            availableUpdate?.release?.versionName?.let(settingsRepository::setDismissedUpdateVersion)
+        },
         onImport = { if (!state.busy && !state.importing) picker.launch(arrayOf("*/*")) },
         onOpenGame = { if (!state.busy && !state.importing) onOpenGame(it) },
         onToggleFavorite = viewModel::toggleFavorite,
@@ -135,6 +162,7 @@ fun LibraryRoute(
         onCancelDelete = viewModel::cancelDelete,
         onConfirmDelete = viewModel::confirmDelete,
         onDismissMessage = viewModel::consumeMessage,
+        onDismissBatchDetails = viewModel::dismissBatchDetails,
         onOpenSettings = onOpenSettings,
         onImportBattery = { game ->
             if (viewModel.selectBatteryImport(game)) savePicker.launch(arrayOf("*/*"))
@@ -142,92 +170,116 @@ fun LibraryRoute(
         onExportBattery = { game -> viewModel.requestBatteryExport(game) { saveExporter.launch(it) } },
         onSyncBattery = viewModel::openSync,
     )
-    state.syncGame?.let { game ->
-        var code by remember(game.sha256) { mutableStateOf(viewModel.savedSyncCode()) }
-        var manual by remember(game.sha256) { mutableStateOf(false) }
-        AlertDialog(
-            onDismissRequest = viewModel::closeSync,
-            title = { Text(stringResource(R.string.sync_title)) },
-            text = {
-                if (state.syncConflict) Text(stringResource(R.string.sync_conflict))
-                else Column {
-                    Text(stringResource(R.string.sync_hint))
-                    if (state.busy) CircularProgressIndicator(Modifier.padding(top = 12.dp).size(24.dp), strokeWidth = 2.dp)
-                    TextButton(enabled = !state.busy, onClick = { manual = !manual }) {
-                        Text(stringResource(if (manual) R.string.sync_hide_manual else R.string.sync_manual))
-                    }
-                    if (manual) {
-                        OutlinedTextField(
-                            value = code,
-                            onValueChange = { code = it },
-                            label = { Text(stringResource(R.string.sync_pairing)) },
-                            enabled = !state.busy,
-                            singleLine = true,
-                            visualTransformation = PasswordVisualTransformation(),
-                        )
-                        TextButton(enabled = code.isNotBlank() && !state.busy, onClick = { viewModel.sync(code, false) }) {
-                            Text(stringResource(R.string.sync_receive_pc))
-                        }
-                        TextButton(enabled = code.isNotBlank() && !state.busy, onClick = { viewModel.sync(code, true) }) {
-                            Text(stringResource(R.string.sync_send_pc))
-                        }
-                    }
+
+    if (showUpdateDialog && availableUpdate != null) {
+        val release = availableUpdate.release
+        UpdateReleaseDialog(
+            currentVersion = availableUpdate.currentVersion,
+            release = release,
+            onDownloadApk = {
+                val targetUrl = release.apkUrl ?: release.releaseUrl
+                if (openExternalUpdateUrl(context, targetUrl)) {
+                    showUpdateDialog = false
+                } else {
+                    showUpdateDialog = false
+                    externalNotice = browserErrorText
                 }
             },
-            confirmButton = {
-                if (state.syncConflict) TextButton(enabled = !state.busy, onClick = viewModel::useComputerSave) {
-                    Text(stringResource(R.string.sync_use_pc))
-                } else TextButton(enabled = !state.busy, onClick = {
-                    syncScanner.launch(ScanOptions().apply {
+            onOpenReleasePage = {
+                if (openExternalUpdateUrl(context, release.releaseUrl)) {
+                    showUpdateDialog = false
+                } else {
+                    showUpdateDialog = false
+                    externalNotice = browserErrorText
+                }
+            },
+            onSkipVersion = {
+                settingsRepository.setDismissedUpdateVersion(release.versionName)
+                showUpdateDialog = false
+            },
+            onDismiss = { showUpdateDialog = false },
+        )
+    }
+
+    state.syncGame?.let { game ->
+        val sheetState = SyncSheetState(
+            title = stringResource(R.string.sync_title),
+            subtitle = cleanGameTitle(game.displayName),
+            targetLabel = "GBA · .sav",
+            busy = state.syncBusy,
+            phase = state.syncPhase,
+            conflictMessage = if (state.syncConflict) stringResource(R.string.sync_conflict) else null,
+            confirmPrimaryLabel = stringResource(R.string.sync_use_pc),
+            confirmSecondaryLabel = stringResource(R.string.sync_keep_phone),
+            initialPairingCode = viewModel.savedSyncCode(),
+            supportsManualDirection = true,
+            errorMessage = state.syncErrorRes?.let { stringResource(it) },
+            successMessage = state.syncSuccessRes?.let { stringResource(it) },
+        )
+        GuidedSyncBottomSheet(
+            state = sheetState,
+            onScanQr = {
+                syncScanner.launch(
+                    ScanOptions().apply {
                         setDesiredBarcodeFormats(ScanOptions.QR_CODE)
                         setPrompt(scanPrompt)
                         setBeepEnabled(false)
                         setOrientationLocked(false)
-                    })
-                }) {
-                    Text(stringResource(R.string.sync_scan))
-                }
+                    },
+                )
             },
-            dismissButton = {
-                TextButton(enabled = !state.busy, onClick = viewModel::closeSync) {
-                    Text(stringResource(if (state.syncConflict) R.string.sync_keep_phone else R.string.action_cancel))
-                }
-            },
+            onReceiveManual = { code -> viewModel.sync(code, toComputer = false) },
+            onSendManual = { code -> viewModel.sync(code, toComputer = true) },
+            onConfirmConflict = viewModel::useComputerSave,
+            onDeclineConflict = viewModel::declineComputerSave,
+            onCancelTransfer = viewModel::cancelSync,
+            onDismiss = viewModel::closeSync,
         )
     }
+
     state.pendingBatteryImport?.let { game ->
         AlertDialog(
             onDismissRequest = viewModel::cancelBatteryImport,
             title = { Text(stringResource(R.string.battery_import)) },
-            text = { Text(stringResource(R.string.battery_import_confirm, gameTitle(game))) },
+            text = { Text(stringResource(R.string.battery_import_confirm, cleanGameTitle(game.displayName))) },
             confirmButton = {
                 TextButton(onClick = viewModel::confirmBatteryImport) {
                     Text(stringResource(R.string.battery_import_action))
                 }
             },
             dismissButton = {
-                TextButton(onClick = viewModel::cancelBatteryImport) { Text(stringResource(R.string.action_cancel)) }
+                TextButton(onClick = viewModel::cancelBatteryImport) {
+                    Text(stringResource(R.string.action_cancel))
+                }
             },
         )
     }
+
     state.batteryNotice?.let { message ->
         AlertDialog(
             onDismissRequest = viewModel::dismissBatteryNotice,
             title = { Text(stringResource(R.string.battery_title)) },
             text = { Text(stringResource(message)) },
             confirmButton = {
-                TextButton(onClick = viewModel::dismissBatteryNotice) { Text(stringResource(R.string.action_ok)) }
+                TextButton(onClick = viewModel::dismissBatteryNotice) {
+                    Text(stringResource(R.string.action_ok))
+                }
             },
         )
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun LibraryScreen(
     games: List<Game>,
     recent: Game?,
+    saveSummaries: Map<String, GameSaveSummary>,
     state: LibraryUiState,
+    availableUpdate: UpdateReleaseInfo? = null,
+    externalNotice: String? = null,
+    onConsumeExternalNotice: () -> Unit = {},
+    onOpenUpdateDialog: () -> Unit = {},
+    onDismissUpdate: () -> Unit = {},
     onImport: () -> Unit,
     onOpenGame: (Game) -> Unit,
     onToggleFavorite: (Game) -> Unit,
@@ -238,146 +290,260 @@ fun LibraryScreen(
     onCancelDelete: () -> Unit,
     onConfirmDelete: () -> Unit,
     onDismissMessage: () -> Unit,
+    onDismissBatchDetails: () -> Unit,
     onOpenSettings: () -> Unit,
     onImportBattery: (Game) -> Unit,
     onExportBattery: (Game) -> Unit,
     onSyncBattery: (Game) -> Unit,
 ) {
     val snackbar = remember { SnackbarHostState() }
+    val studio = StudioTheme.colors
     var searchQuery by rememberSaveable { mutableStateOf("") }
     var activeFilter by rememberSaveable { mutableStateOf(LibraryFilter.ALL) }
+    var activeSort by rememberSaveable { mutableStateOf(LibrarySort.RECENT) }
+    var viewMode by rememberSaveable { mutableStateOf(LibraryViewMode.GRID) }
+    var actionSheetGame by remember { mutableStateOf<Game?>(null) }
 
     val importSucceeded = state.message == "imported" || state.message == "already_present"
-    val batchSnackbarText = state.batchResult?.let { (imported, skipped) ->
-        if (skipped == 0) stringResource(R.string.import_batch_done, imported)
-        else stringResource(R.string.import_batch_partial, imported, skipped)
+    val batchSnackbarText = state.batchSummary?.let { summary ->
+        if (summary.skipped == 0 && summary.failed == 0) {
+            stringResource(R.string.import_batch_done, summary.imported)
+        } else {
+            stringResource(R.string.import_batch_summary, summary.imported, summary.skipped, summary.failed)
+        }
     }
-    val successText = batchSnackbarText
+    val snackbarText = batchSnackbarText
         ?: state.message?.takeIf { importSucceeded }?.let { messageText(it) }
 
-    LaunchedEffect(successText) {
-        if (successText != null) {
-            snackbar.showSnackbar(successText)
-            onDismissMessage()
+    LaunchedEffect(snackbarText) {
+        if (snackbarText != null) {
+            snackbar.showSnackbar(snackbarText)
+            if (!state.showBatchDetails) onDismissMessage()
         }
     }
 
-    val filteredGames = remember(games, searchQuery, activeFilter) {
-        val q = searchQuery.trim().lowercase()
-        games.filter { game ->
-            val matchesFilter = when (activeFilter) {
-                LibraryFilter.ALL -> true
-                LibraryFilter.FAVORITES -> game.isFavorite
-                LibraryFilter.GBA -> game.platform.equals("GBA", ignoreCase = true)
-                LibraryFilter.GB -> game.platform.equals("GB", ignoreCase = true)
-                LibraryFilter.GBC -> game.platform.equals("GBC", ignoreCase = true)
-            }
-            val matchesSearch = q.isEmpty() ||
-                gameTitle(game).lowercase().contains(q) ||
-                game.platform.lowercase().contains(q)
-            matchesFilter && matchesSearch
+    LaunchedEffect(externalNotice) {
+        if (externalNotice != null) {
+            snackbar.showSnackbar(externalNotice)
+            onConsumeExternalNotice()
         }
     }
 
-    val availablePlatforms = remember(games) {
-        games.map { it.platform.uppercase() }.toSet()
+    val filteredGames = remember(games, searchQuery, activeFilter, activeSort) {
+        filterAndSortGames(games, searchQuery, activeFilter, activeSort)
     }
+    val heroGame = remember(games, recent) { selectHeroGame(games, recent) }
+    val availablePlatforms = remember(games) { games.map { it.platform.uppercase() }.toSet() }
     val hasFavorites = remember(games) { games.any { it.isFavorite } }
+    val hasRecent = remember(games) { games.any { it.lastPlayedAt != null } }
+    val totalBytes = remember(games) { games.sumOf { it.sizeBytes } }
+    val actionsEnabled = !state.busy && !state.importing
+
+    val visibleChips = remember(hasRecent, hasFavorites, availablePlatforms, activeFilter) {
+        buildList {
+            add(LibraryFilter.ALL)
+            if (hasRecent || activeFilter == LibraryFilter.RECENT) add(LibraryFilter.RECENT)
+            if (hasFavorites || activeFilter == LibraryFilter.FAVORITES) add(LibraryFilter.FAVORITES)
+            if (availablePlatforms.size > 1) {
+                if ("GBA" in availablePlatforms || activeFilter == LibraryFilter.GBA) add(LibraryFilter.GBA)
+                if ("GBC" in availablePlatforms || activeFilter == LibraryFilter.GBC) add(LibraryFilter.GBC)
+                if ("GB" in availablePlatforms || activeFilter == LibraryFilter.GB) add(LibraryFilter.GB)
+            }
+        }
+    }
+
+    val context = LocalContext.current
+    val totalSummaryText = if (games.isNotEmpty()) {
+        stringResource(
+            R.string.library_count_and_size,
+            games.size,
+            Formatter.formatShortFileSize(context, totalBytes),
+        )
+    } else {
+        null
+    }
 
     Scaffold(
         snackbarHost = { SnackbarHost(snackbar) },
         containerColor = MaterialTheme.colorScheme.background,
     ) { padding ->
-        Box(Modifier.fillMaxSize().padding(padding)) {
-            Column(Modifier.widthIn(max = 880.dp).fillMaxSize().align(Alignment.TopCenter)) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(padding),
+        ) {
+            Column(
+                modifier = Modifier
+                    .widthIn(max = 900.dp)
+                    .fillMaxSize()
+                    .align(Alignment.TopCenter),
+            ) {
                 LibraryHeader(
+                    subtitle = totalSummaryText,
                     showImport = games.isNotEmpty(),
-                    actionsEnabled = !state.importing && !state.busy,
+                    hasUpdateBadge = availableUpdate != null,
+                    actionsEnabled = actionsEnabled,
                     onImport = onImport,
                     onOpenSettings = onOpenSettings,
                 )
+                StudioHairlineDivider()
+
                 if (games.isEmpty()) {
-                    EmptyLibrary(onImport)
-                } else {
-                    SearchAndFilterBar(
-                        query = searchQuery,
-                        onQueryChange = { searchQuery = it },
-                        activeFilter = activeFilter,
-                        onFilterChange = { activeFilter = it },
-                        showFavorites = hasFavorites,
-                        availablePlatforms = availablePlatforms,
-                    )
-                    if (filteredGames.isEmpty()) {
-                        EmptyFilteredState(
-                            onClear = {
-                                searchQuery = ""
-                                activeFilter = LibraryFilter.ALL
-                            },
-                        )
-                    } else {
-                        val continueGame = recent?.takeIf {
-                            searchQuery.isBlank() && activeFilter == LibraryFilter.ALL
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .weight(1f)
+                            .verticalScroll(rememberScrollState()),
+                        verticalArrangement = Arrangement.Center,
+                    ) {
+                        if (availableUpdate != null) {
+                            LibraryUpdateBanner(
+                                versionName = availableUpdate.versionName,
+                                onView = onOpenUpdateDialog,
+                                onDismiss = onDismissUpdate,
+                                modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 14.dp),
+                            )
                         }
-                        LazyVerticalGrid(
-                            modifier = Modifier.fillMaxWidth().weight(1f),
-                            columns = GridCells.Adaptive(minSize = 152.dp),
-                            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 24.dp),
-                            horizontalArrangement = Arrangement.spacedBy(14.dp),
-                            verticalArrangement = Arrangement.spacedBy(14.dp),
-                        ) {
-                            if (continueGame != null) {
-                                item(span = { GridItemSpan(maxLineSpan) }) {
-                                    ContinueCard(continueGame, onOpenGame)
-                                }
+                        EmptyLibraryHero(onImport = onImport)
+                    }
+                } else {
+                    val featuredHero = heroGame?.takeIf { searchQuery.isBlank() && activeFilter == LibraryFilter.ALL }
+                    LazyVerticalGrid(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .weight(1f),
+                        columns = if (viewMode == LibraryViewMode.LIST) {
+                            GridCells.Fixed(1)
+                        } else {
+                            GridCells.Adaptive(minSize = 156.dp)
+                        },
+                        contentPadding = PaddingValues(
+                            start = 16.dp,
+                            end = 16.dp,
+                            top = 14.dp,
+                            bottom = 28.dp,
+                        ),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        if (availableUpdate != null) {
+                            item(span = { GridItemSpan(maxLineSpan) }, key = "library-update-banner") {
+                                LibraryUpdateBanner(
+                                    versionName = availableUpdate.versionName,
+                                    onView = onOpenUpdateDialog,
+                                    onDismiss = onDismissUpdate,
+                                )
                             }
-                            item(span = { GridItemSpan(maxLineSpan) }) {
-                                SectionTitle(
-                                    text = when (activeFilter) {
-                                        LibraryFilter.FAVORITES -> stringResource(R.string.library_filter_favorites)
-                                        LibraryFilter.GBA -> "GBA"
-                                        LibraryFilter.GB -> "GB"
-                                        LibraryFilter.GBC -> "GBC"
-                                        LibraryFilter.ALL -> stringResource(R.string.library_all)
+                        }
+
+                        if (featuredHero != null) {
+                            item(span = { GridItemSpan(maxLineSpan) }, key = "library-hero") {
+                                LibraryHero(
+                                    game = featuredHero,
+                                    saveSummary = saveSummaries[featuredHero.sha256],
+                                    lastPlayedLabel = lastPlayedLabel(featuredHero),
+                                    onOpenGame = onOpenGame,
+                                )
+                            }
+                        }
+
+                        item(span = { GridItemSpan(maxLineSpan) }, key = "library-controls") {
+                            SearchSortAndFilterBlock(
+                                query = searchQuery,
+                                onQueryChange = { searchQuery = it },
+                                activeFilter = activeFilter,
+                                visibleChips = visibleChips,
+                                onFilterChange = { activeFilter = it },
+                                activeSort = activeSort,
+                                onSortChange = { activeSort = it },
+                                viewMode = viewMode,
+                                onToggleViewMode = {
+                                    viewMode = if (viewMode == LibraryViewMode.GRID) {
+                                        LibraryViewMode.LIST
+                                    } else {
+                                        LibraryViewMode.GRID
+                                    }
+                                },
+                            )
+                        }
+
+                        item(span = { GridItemSpan(maxLineSpan) }, key = "library-section") {
+                            StudioSectionLabel(
+                                text = filterTitle(activeFilter),
+                                count = filteredGames.size,
+                                modifier = Modifier.padding(top = 2.dp),
+                                trailing = {
+                                    Text(
+                                        text = sortLabel(activeSort),
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                },
+                            )
+                        }
+
+                        if (filteredGames.isEmpty()) {
+                            item(span = { GridItemSpan(maxLineSpan) }, key = "library-filtered-empty") {
+                                EmptyFilteredState(
+                                    onClear = {
+                                        searchQuery = ""
+                                        activeFilter = LibraryFilter.ALL
                                     },
-                                    count = filteredGames.size,
                                 )
                             }
+                        } else {
                             items(filteredGames, key = { it.sha256 }) { game ->
-                                GameCard(
-                                    game = game,
-                                    onOpen = onOpenGame,
-                                    onToggleFavorite = onToggleFavorite,
-                                    onRename = onRequestRename,
-                                    onDelete = onRequestDelete,
-                                    onImportBattery = onImportBattery,
-                                    onExportBattery = onExportBattery,
-                                    onSyncBattery = onSyncBattery,
-                                    actionsEnabled = !state.busy && !state.importing,
-                                )
+                                val itemSubtitle = cardSubtitle(game)
+                                val summary = saveSummaries[game.sha256]
+                                if (viewMode == LibraryViewMode.LIST) {
+                                    GameListRow(
+                                        game = game,
+                                        subtitle = itemSubtitle,
+                                        saveSummary = summary,
+                                        actionsEnabled = actionsEnabled,
+                                        onOpen = onOpenGame,
+                                        onToggleFavorite = onToggleFavorite,
+                                        onOpenActions = { actionSheetGame = it },
+                                    )
+                                } else {
+                                    GameGridCard(
+                                        game = game,
+                                        subtitle = itemSubtitle,
+                                        saveSummary = summary,
+                                        actionsEnabled = actionsEnabled,
+                                        onOpen = onOpenGame,
+                                        onToggleFavorite = onToggleFavorite,
+                                        onOpenActions = { actionSheetGame = it },
+                                    )
+                                }
                             }
                         }
                     }
                 }
             }
+
             if (state.importing) {
                 Box(
-                    Modifier.fillMaxSize().background(MaterialTheme.colorScheme.scrim.copy(alpha = 0.45f)),
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(MaterialTheme.colorScheme.scrim.copy(alpha = 0.45f)),
                     contentAlignment = Alignment.Center,
                 ) {
-                    Surface(
-                        shape = RoundedCornerShape(20.dp),
-                        color = MaterialTheme.colorScheme.surface,
-                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                        tonalElevation = 6.dp,
+                    StudioSurfaceCard(
+                        shape = MaterialTheme.shapes.large,
+                        borderColor = studio.borderStrong,
                     ) {
                         Row(
-                            Modifier.padding(horizontal = 24.dp, vertical = 20.dp),
+                            modifier = Modifier.padding(horizontal = 24.dp, vertical = 20.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            CircularProgressIndicator(Modifier.size(22.dp), strokeWidth = 2.5.dp)
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(22.dp),
+                                strokeWidth = 2.5.dp,
+                            )
                             Spacer(Modifier.width(16.dp))
                             Text(
-                                if (state.importTotal > 1) {
+                                text = if (state.importTotal > 1) {
                                     stringResource(R.string.library_importing_batch, state.importCurrent, state.importTotal)
                                 } else {
                                     stringResource(R.string.library_importing)
@@ -391,8 +557,30 @@ fun LibraryScreen(
         }
     }
 
+    actionSheetGame?.let { selected ->
+        val latest = games.firstOrNull { it.sha256 == selected.sha256 }
+        if (latest == null) {
+            actionSheetGame = null
+        } else {
+            GameActionSheet(
+                game = latest,
+                subtitle = cardSubtitle(latest),
+                saveSummary = saveSummaries[latest.sha256],
+                actionsEnabled = actionsEnabled,
+                onDismiss = { actionSheetGame = null },
+                onPlay = onOpenGame,
+                onToggleFavorite = onToggleFavorite,
+                onRename = onRequestRename,
+                onSyncBattery = onSyncBattery,
+                onImportBattery = onImportBattery,
+                onExportBattery = onExportBattery,
+                onDelete = onRequestDelete,
+            )
+        }
+    }
+
     state.pendingRename?.let { game ->
-        var text by remember(game.sha256) { mutableStateOf(gameTitle(game)) }
+        var text by remember(game.sha256) { mutableStateOf(cleanGameTitle(game.displayName)) }
         AlertDialog(
             onDismissRequest = onCancelRename,
             title = { Text(stringResource(R.string.library_rename_title)) },
@@ -414,7 +602,9 @@ fun LibraryScreen(
                 }
             },
             dismissButton = {
-                TextButton(onClick = onCancelRename) { Text(stringResource(R.string.action_cancel)) }
+                TextButton(onClick = onCancelRename) {
+                    Text(stringResource(R.string.action_cancel))
+                }
             },
         )
     }
@@ -423,17 +613,85 @@ fun LibraryScreen(
         AlertDialog(
             onDismissRequest = onCancelDelete,
             title = { Text(stringResource(R.string.library_delete_title)) },
-            text = { Text(stringResource(R.string.library_delete_body, gameTitle(game))) },
+            text = { Text(stringResource(R.string.library_delete_body, cleanGameTitle(game.displayName))) },
             confirmButton = {
                 TextButton(onClick = onConfirmDelete) {
                     Text(
-                        stringResource(R.string.action_delete),
-                        color = MaterialTheme.colorScheme.error,
+                        text = stringResource(R.string.action_delete),
+                        color = studio.statusDanger,
                     )
                 }
             },
             dismissButton = {
-                TextButton(onClick = onCancelDelete) { Text(stringResource(R.string.action_cancel)) }
+                TextButton(onClick = onCancelDelete) {
+                    Text(stringResource(R.string.action_cancel))
+                }
+            },
+        )
+    }
+
+    if (state.showBatchDetails && state.batchSummary != null) {
+        val summary = state.batchSummary
+        AlertDialog(
+            onDismissRequest = {
+                onDismissBatchDetails()
+                onDismissMessage()
+            },
+            title = { Text(stringResource(R.string.import_batch_details_title)) },
+            text = {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 280.dp)
+                        .verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Text(
+                        text = stringResource(
+                            R.string.import_batch_summary,
+                            summary.imported,
+                            summary.skipped,
+                            summary.failed,
+                        ),
+                        style = MaterialTheme.typography.titleSmall,
+                    )
+                    StudioHairlineDivider()
+                    summary.details.forEach { entry ->
+                        val reason = when {
+                            entry.alreadyPresent -> stringResource(R.string.import_already_present)
+                            entry.failure != null -> failureMessage(entry.failure)
+                            entry.errorMessage != null -> entry.errorMessage
+                            else -> stringResource(R.string.import_error_unreadable)
+                        }
+                        Column {
+                            Text(
+                                text = entry.name,
+                                style = MaterialTheme.typography.labelLarge,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            Text(
+                                text = reason,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = if (entry.alreadyPresent) {
+                                    MaterialTheme.colorScheme.onSurfaceVariant
+                                } else {
+                                    studio.statusDanger
+                                },
+                            )
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        onDismissBatchDetails()
+                        onDismissMessage()
+                    },
+                ) {
+                    Text(stringResource(R.string.action_ok))
+                }
             },
         )
     }
@@ -447,7 +705,9 @@ fun LibraryScreen(
             title = { Text(stringResource(R.string.import_failed_title)) },
             text = { Text(dialogText) },
             confirmButton = {
-                TextButton(onClick = onDismissMessage) { Text(stringResource(R.string.action_ok)) }
+                TextButton(onClick = onDismissMessage) {
+                    Text(stringResource(R.string.action_ok))
+                }
             },
         )
     }
@@ -455,157 +715,316 @@ fun LibraryScreen(
 
 @Composable
 private fun LibraryHeader(
+    subtitle: String?,
     showImport: Boolean,
+    hasUpdateBadge: Boolean,
     actionsEnabled: Boolean,
     onImport: () -> Unit,
     onOpenSettings: () -> Unit,
 ) {
+    val studio = StudioTheme.colors
     Row(
-        Modifier.fillMaxWidth().padding(start = 16.dp, end = 10.dp, top = 10.dp, bottom = 6.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(start = 16.dp, end = 6.dp, top = 10.dp, bottom = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Surface(
-            shape = RoundedCornerShape(10.dp),
-            color = MaterialTheme.colorScheme.primary,
-            modifier = Modifier.size(34.dp),
-        ) {
-            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                Icon(
-                    Icons.Filled.VideogameAsset,
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.onPrimary,
-                    modifier = Modifier.size(20.dp),
+        StudioBrandBadge(size = 34.dp)
+        Spacer(Modifier.width(10.dp))
+        Column(Modifier.weight(1f)) {
+            Text(
+                text = stringResource(R.string.app_name),
+                style = MaterialTheme.typography.titleLarge,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            if (subtitle != null) {
+                Text(
+                    text = subtitle,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                 )
             }
         }
-        Spacer(Modifier.width(10.dp))
-        Text(
-            stringResource(R.string.app_name),
-            modifier = Modifier.weight(1f),
-            style = MaterialTheme.typography.titleLarge,
-            fontWeight = FontWeight.Bold,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-        )
         if (showImport) {
             FilledTonalButton(
                 onClick = onImport,
                 enabled = actionsEnabled,
-                shape = RoundedCornerShape(12.dp),
-                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
+                shape = RoundedCornerShape(10.dp),
+                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
             ) {
-                Icon(Icons.Filled.Add, contentDescription = null, modifier = Modifier.size(17.dp))
-                Spacer(Modifier.width(5.dp))
-                Text(stringResource(R.string.library_import), maxLines = 1, style = MaterialTheme.typography.labelLarge)
+                Icon(
+                    imageVector = StudioIcons.ImportRom,
+                    contentDescription = null,
+                    modifier = Modifier.size(16.dp),
+                )
+                Spacer(Modifier.width(6.dp))
+                Text(
+                    text = stringResource(R.string.library_import),
+                    style = MaterialTheme.typography.labelLarge,
+                    maxLines = 1,
+                )
             }
-            Spacer(Modifier.width(4.dp))
+            Spacer(Modifier.width(2.dp))
         }
-        IconButton(onClick = onOpenSettings, enabled = actionsEnabled, modifier = Modifier.size(44.dp)) {
-            Icon(
-                Icons.Filled.Settings,
-                contentDescription = stringResource(R.string.action_settings),
-                tint = MaterialTheme.colorScheme.onBackground.copy(alpha = 0.75f),
-                modifier = Modifier.size(22.dp),
-            )
+        IconButton(
+            onClick = onOpenSettings,
+            enabled = actionsEnabled,
+            modifier = Modifier.size(48.dp),
+        ) {
+            Box(contentAlignment = Alignment.Center) {
+                Icon(
+                    imageVector = StudioIcons.Settings,
+                    contentDescription = stringResource(R.string.action_settings),
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(21.dp),
+                )
+                if (hasUpdateBadge) {
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.TopEnd)
+                            .size(9.dp)
+                            .background(studio.terracotta, CircleShape)
+                            .border(1.5.dp, MaterialTheme.colorScheme.background, CircleShape),
+                    )
+                }
+            }
         }
     }
 }
 
 @Composable
-private fun SearchAndFilterBar(
+private fun LibraryUpdateBanner(
+    versionName: String,
+    onView: () -> Unit,
+    onDismiss: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val cleanVersion = versionName.removePrefix("v").removePrefix("V")
+    StudioSurfaceCard(
+        onClick = onView,
+        modifier = modifier.fillMaxWidth(),
+        shape = MaterialTheme.shapes.medium,
+        containerColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.65f),
+        borderColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.30f),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(start = 12.dp, end = 4.dp, top = 6.dp, bottom = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Icon(
+                imageVector = StudioIcons.Update,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.size(18.dp),
+            )
+            Spacer(Modifier.width(10.dp))
+            Text(
+                text = stringResource(R.string.update_available_banner, cleanVersion),
+                style = MaterialTheme.typography.labelLarge,
+                color = MaterialTheme.colorScheme.onPrimaryContainer,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
+            )
+            TextButton(
+                onClick = onView,
+                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+            ) {
+                Text(
+                    text = stringResource(R.string.update_view_details),
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.SemiBold,
+                )
+            }
+            IconButton(
+                onClick = onDismiss,
+                modifier = Modifier.size(40.dp),
+            ) {
+                Icon(
+                    imageVector = StudioIcons.Close,
+                    contentDescription = stringResource(R.string.action_close),
+                    tint = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.72f),
+                    modifier = Modifier.size(16.dp),
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun SearchSortAndFilterBlock(
     query: String,
     onQueryChange: (String) -> Unit,
     activeFilter: LibraryFilter,
+    visibleChips: List<LibraryFilter>,
     onFilterChange: (LibraryFilter) -> Unit,
-    showFavorites: Boolean,
-    availablePlatforms: Set<String>,
+    activeSort: LibrarySort,
+    onSortChange: (LibrarySort) -> Unit,
+    viewMode: LibraryViewMode,
+    onToggleViewMode: () -> Unit,
 ) {
-    Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp)) {
-        Surface(
-            shape = RoundedCornerShape(14.dp),
-            color = MaterialTheme.colorScheme.surface,
-            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-            modifier = Modifier.fillMaxWidth().height(44.dp),
+    val studio = StudioTheme.colors
+    var sortMenuExpanded by remember { mutableStateOf(false) }
+
+    Column(
+        modifier = Modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            Row(
-                Modifier.fillMaxSize().padding(horizontal = 12.dp),
-                verticalAlignment = Alignment.CenterVertically,
+            Surface(
+                shape = RoundedCornerShape(10.dp),
+                color = MaterialTheme.colorScheme.surface,
+                border = BorderStroke(1.dp, studio.borderSubtle),
+                modifier = Modifier
+                    .weight(1f)
+                    .height(44.dp),
             ) {
-                Icon(
-                    Icons.Filled.Search,
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.size(18.dp),
-                )
-                Spacer(Modifier.width(8.dp))
-                Box(Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
-                    if (query.isEmpty()) {
-                        Text(
-                            stringResource(R.string.library_search_hint),
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
-                        )
-                    }
-                    BasicTextField(
-                        value = query,
-                        onValueChange = onQueryChange,
-                        singleLine = true,
-                        textStyle = MaterialTheme.typography.bodyMedium.copy(
-                            color = MaterialTheme.colorScheme.onSurface,
-                        ),
-                        cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
-                        modifier = Modifier.fillMaxWidth(),
+                Row(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(horizontal = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Icon(
+                        imageVector = StudioIcons.Search,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(17.dp),
                     )
-                }
-                if (query.isNotEmpty()) {
-                    IconButton(onClick = { onQueryChange("") }, modifier = Modifier.size(32.dp)) {
-                        Icon(
-                            Icons.Filled.Close,
-                            contentDescription = stringResource(R.string.library_search_clear),
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.size(16.dp),
+                    Spacer(Modifier.width(8.dp))
+                    Box(Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
+                        if (query.isEmpty()) {
+                            Text(
+                                text = stringResource(R.string.library_search_hint),
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.72f),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                        BasicTextField(
+                            value = query,
+                            onValueChange = onQueryChange,
+                            singleLine = true,
+                            textStyle = MaterialTheme.typography.bodyMedium.copy(
+                                color = MaterialTheme.colorScheme.onSurface,
+                            ),
+                            cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
+                            modifier = Modifier.fillMaxWidth(),
                         )
                     }
+                    if (query.isNotEmpty()) {
+                        IconButton(
+                            onClick = { onQueryChange("") },
+                            modifier = Modifier.size(32.dp),
+                        ) {
+                            Icon(
+                                imageVector = StudioIcons.Close,
+                                contentDescription = stringResource(R.string.library_search_clear),
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(15.dp),
+                            )
+                        }
+                    }
+                }
+            }
+
+            Box {
+                Surface(
+                    onClick = { sortMenuExpanded = true },
+                    shape = RoundedCornerShape(10.dp),
+                    color = MaterialTheme.colorScheme.surface,
+                    border = BorderStroke(1.dp, studio.borderSubtle),
+                    modifier = Modifier.size(44.dp),
+                ) {
+                    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                        Icon(
+                            imageVector = StudioIcons.Sort,
+                            contentDescription = stringResource(R.string.library_sort),
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(19.dp),
+                        )
+                    }
+                }
+                DropdownMenu(
+                    expanded = sortMenuExpanded,
+                    onDismissRequest = { sortMenuExpanded = false },
+                ) {
+                    LibrarySort.entries.forEach { option ->
+                        DropdownMenuItem(
+                            text = { Text(sortLabel(option)) },
+                            trailingIcon = if (option == activeSort) {
+                                {
+                                    Icon(
+                                        imageVector = StudioIcons.Check,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.size(16.dp),
+                                    )
+                                }
+                            } else {
+                                null
+                            },
+                            onClick = {
+                                sortMenuExpanded = false
+                                onSortChange(option)
+                            },
+                        )
+                    }
+                }
+            }
+
+            Surface(
+                onClick = onToggleViewMode,
+                shape = RoundedCornerShape(10.dp),
+                color = MaterialTheme.colorScheme.surface,
+                border = BorderStroke(1.dp, studio.borderSubtle),
+                modifier = Modifier.size(44.dp),
+            ) {
+                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    Icon(
+                        imageVector = if (viewMode == LibraryViewMode.GRID) {
+                            StudioIcons.ListView
+                        } else {
+                            StudioIcons.GridView
+                        },
+                        contentDescription = stringResource(
+                            if (viewMode == LibraryViewMode.GRID) {
+                                R.string.library_view_list
+                            } else {
+                                R.string.library_view_grid
+                            },
+                        ),
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(19.dp),
+                    )
                 }
             }
         }
-        Spacer(Modifier.height(8.dp))
-        Row(
-            Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            LibraryFilterChip(
-                label = stringResource(R.string.library_filter_all),
-                selected = activeFilter == LibraryFilter.ALL,
-                onClick = { onFilterChange(LibraryFilter.ALL) },
-            )
-            if (showFavorites || activeFilter == LibraryFilter.FAVORITES) {
-                LibraryFilterChip(
-                    label = stringResource(R.string.library_filter_favorites),
-                    selected = activeFilter == LibraryFilter.FAVORITES,
-                    onClick = { onFilterChange(LibraryFilter.FAVORITES) },
-                )
-            }
-            if ("GBA" in availablePlatforms && availablePlatforms.size > 1) {
-                LibraryFilterChip(
-                    label = "GBA",
-                    selected = activeFilter == LibraryFilter.GBA,
-                    onClick = { onFilterChange(LibraryFilter.GBA) },
-                )
-            }
-            if ("GBC" in availablePlatforms && availablePlatforms.size > 1) {
-                LibraryFilterChip(
-                    label = "GBC",
-                    selected = activeFilter == LibraryFilter.GBC,
-                    onClick = { onFilterChange(LibraryFilter.GBC) },
-                )
-            }
-            if ("GB" in availablePlatforms && availablePlatforms.size > 1) {
-                LibraryFilterChip(
-                    label = "GB",
-                    selected = activeFilter == LibraryFilter.GB,
-                    onClick = { onFilterChange(LibraryFilter.GB) },
-                )
+
+        if (visibleChips.size > 1) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                visibleChips.forEach { chip ->
+                    LibraryFilterChip(
+                        label = filterChipLabel(chip),
+                        selected = activeFilter == chip,
+                        onClick = { onFilterChange(chip) },
+                    )
+                }
             }
         }
     }
@@ -617,439 +1036,98 @@ private fun LibraryFilterChip(
     selected: Boolean,
     onClick: () -> Unit,
 ) {
+    val studio = StudioTheme.colors
     FilterChip(
         selected = selected,
         onClick = onClick,
         label = { Text(label, style = MaterialTheme.typography.labelLarge) },
-        shape = RoundedCornerShape(10.dp),
+        shape = RoundedCornerShape(8.dp),
         colors = FilterChipDefaults.filterChipColors(
+            containerColor = MaterialTheme.colorScheme.surface,
             selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
             selectedLabelColor = MaterialTheme.colorScheme.onPrimaryContainer,
         ),
         border = FilterChipDefaults.filterChipBorder(
             enabled = true,
             selected = selected,
-            borderColor = MaterialTheme.colorScheme.outlineVariant,
-            selectedBorderColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.35f),
+            borderColor = studio.borderSubtle,
+            selectedBorderColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.30f),
         ),
     )
 }
 
-/** The one game the player is most likely to want: big, tappable, with cartridge art. */
-@Composable
-private fun ContinueCard(game: Game, onOpen: (Game) -> Unit) {
-    Card(
-        onClick = { onOpen(game) },
-        shape = RoundedCornerShape(22.dp),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-        elevation = CardDefaults.cardElevation(defaultElevation = 1.dp),
-    ) {
-        Row(
-            Modifier.fillMaxWidth().padding(14.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            GameArtwork(
-                sha256 = game.sha256,
-                modifier = Modifier.size(width = 88.dp, height = 68.dp),
-                corner = 14,
-                platform = game.platform,
-            )
-            Spacer(Modifier.width(14.dp))
-            Column(Modifier.weight(1f)) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(
-                        stringResource(R.string.library_recent),
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.primary,
-                    )
-                    Spacer(Modifier.width(8.dp))
-                    Surface(
-                        shape = RoundedCornerShape(6.dp),
-                        color = MaterialTheme.colorScheme.primaryContainer,
-                    ) {
-                        Text(
-                            game.platform,
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onPrimaryContainer,
-                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp),
-                        )
-                    }
-                }
-                Spacer(Modifier.height(4.dp))
-                Text(
-                    gameTitle(game),
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.Bold,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                Spacer(Modifier.height(4.dp))
-                Text(
-                    lastPlayed(game),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
-            Spacer(Modifier.width(10.dp))
-            Surface(
-                shape = CircleShape,
-                color = MaterialTheme.colorScheme.primary,
-                modifier = Modifier.size(46.dp),
-            ) {
-                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                    Icon(
-                        Icons.Filled.PlayArrow,
-                        contentDescription = stringResource(R.string.library_continue),
-                        tint = MaterialTheme.colorScheme.onPrimary,
-                        modifier = Modifier.size(26.dp),
-                    )
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun SectionTitle(text: String, count: Int) {
-    Row(
-        Modifier.fillMaxWidth().padding(top = 6.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Text(
-            text,
-            style = MaterialTheme.typography.titleSmall,
-            fontWeight = FontWeight.Bold,
-            color = MaterialTheme.colorScheme.onBackground.copy(alpha = 0.80f),
-        )
-        Spacer(Modifier.width(8.dp))
-        Surface(
-            shape = CircleShape,
-            color = MaterialTheme.colorScheme.surfaceVariant,
-        ) {
-            Text(
-                count.toString(),
-                style = MaterialTheme.typography.labelSmall,
-                modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-        }
-    }
-}
-
-@Composable
-private fun GameCard(
-    game: Game,
-    onOpen: (Game) -> Unit,
-    onToggleFavorite: (Game) -> Unit,
-    onRename: (Game) -> Unit,
-    onDelete: (Game) -> Unit,
-    onImportBattery: (Game) -> Unit,
-    onExportBattery: (Game) -> Unit,
-    onSyncBattery: (Game) -> Unit,
-    actionsEnabled: Boolean,
-) {
-    var menuOpen by remember { mutableStateOf(false) }
-    Card(
-        onClick = { onOpen(game) },
-        shape = RoundedCornerShape(18.dp),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-        elevation = CardDefaults.cardElevation(defaultElevation = 0.5.dp),
-    ) {
-        Column {
-            Box {
-                GameArtwork(
-                    sha256 = game.sha256,
-                    modifier = Modifier.fillMaxWidth().aspectRatio(1.62f),
-                    corner = 18,
-                    platform = game.platform,
-                )
-                PlatformPill(game.platform, Modifier.align(Alignment.BottomStart).padding(10.dp))
-
-                // Quick favorite toggle on the cartridge card.
-                Surface(
-                    shape = CircleShape,
-                    color = Color.Black.copy(alpha = 0.30f),
-                    modifier = Modifier.align(Alignment.TopStart).padding(8.dp),
-                ) {
-                    IconButton(
-                        onClick = { onToggleFavorite(game) },
-                        enabled = actionsEnabled,
-                        modifier = Modifier.size(34.dp),
-                    ) {
-                        Icon(
-                            imageVector = if (game.isFavorite) Icons.Filled.Star else Icons.Filled.StarBorder,
-                            contentDescription = stringResource(
-                                if (game.isFavorite) R.string.library_favorite_remove else R.string.library_favorite_add,
-                            ),
-                            tint = if (game.isFavorite) MaterialTheme.colorScheme.secondary else Color.White.copy(alpha = 0.85f),
-                            modifier = Modifier.size(18.dp),
-                        )
-                    }
-                }
-
-                Box(Modifier.align(Alignment.TopEnd).padding(8.dp)) {
-                    Surface(shape = CircleShape, color = Color.Black.copy(alpha = 0.30f)) {
-                        IconButton(
-                            onClick = { menuOpen = true },
-                            enabled = actionsEnabled,
-                            modifier = Modifier.size(34.dp),
-                        ) {
-                            Icon(
-                                Icons.Filled.MoreVert,
-                                contentDescription = stringResource(R.string.action_more),
-                                tint = Color.White,
-                                modifier = Modifier.size(18.dp),
-                            )
-                        }
-                    }
-                    DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
-                        if (game.platform.equals("GBA", ignoreCase = true)) {
-                            DropdownMenuItem(
-                                leadingIcon = { Icon(Icons.Filled.Sync, contentDescription = null, modifier = Modifier.size(18.dp)) },
-                                text = { Text(stringResource(R.string.sync_title)) },
-                                onClick = { menuOpen = false; onSyncBattery(game) },
-                                enabled = actionsEnabled,
-                            )
-                            DropdownMenuItem(
-                                leadingIcon = { Icon(Icons.Filled.FileDownload, contentDescription = null, modifier = Modifier.size(18.dp)) },
-                                text = { Text(stringResource(R.string.battery_import)) },
-                                onClick = { menuOpen = false; onImportBattery(game) },
-                                enabled = actionsEnabled,
-                            )
-                            DropdownMenuItem(
-                                leadingIcon = { Icon(Icons.Filled.FileUpload, contentDescription = null, modifier = Modifier.size(18.dp)) },
-                                text = { Text(stringResource(R.string.battery_export)) },
-                                onClick = { menuOpen = false; onExportBattery(game) },
-                                enabled = actionsEnabled,
-                            )
-                            HorizontalDivider()
-                        }
-                        DropdownMenuItem(
-                            leadingIcon = {
-                                Icon(
-                                    if (game.isFavorite) Icons.Filled.Star else Icons.Filled.StarBorder,
-                                    contentDescription = null,
-                                    modifier = Modifier.size(18.dp),
-                                )
-                            },
-                            text = {
-                                Text(
-                                    stringResource(
-                                        if (game.isFavorite) R.string.library_favorite_remove else R.string.library_favorite_add,
-                                    ),
-                                )
-                            },
-                            onClick = { menuOpen = false; onToggleFavorite(game) },
-                            enabled = actionsEnabled,
-                        )
-                        DropdownMenuItem(
-                            leadingIcon = { Icon(Icons.Filled.Edit, contentDescription = null, modifier = Modifier.size(18.dp)) },
-                            text = { Text(stringResource(R.string.library_rename)) },
-                            onClick = { menuOpen = false; onRename(game) },
-                            enabled = actionsEnabled,
-                        )
-                        DropdownMenuItem(
-                            leadingIcon = {
-                                Icon(
-                                    Icons.Filled.Delete,
-                                    contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.error,
-                                    modifier = Modifier.size(18.dp),
-                                )
-                            },
-                            text = { Text(stringResource(R.string.action_delete), color = MaterialTheme.colorScheme.error) },
-                            onClick = { menuOpen = false; onDelete(game) },
-                            enabled = actionsEnabled,
-                        )
-                    }
-                }
-            }
-            Column(Modifier.padding(start = 12.dp, end = 12.dp, top = 10.dp, bottom = 12.dp)) {
-                Text(
-                    gameTitle(game),
-                    style = MaterialTheme.typography.titleSmall,
-                    fontWeight = FontWeight.SemiBold,
-                    maxLines = 2,
-                    minLines = 2,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                Spacer(Modifier.height(4.dp))
-                Text(
-                    subtitle(game),
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
-        }
-    }
-}
-
-private fun gameTitle(game: Game): String {
-    val name = game.displayName
-    return if (name.substringAfterLast('.', "").lowercase() in setOf("gba", "gb", "gbc")) {
-        name.substringBeforeLast('.').ifBlank { name }
-    } else name
-}
-
-@Composable
-private fun PlatformPill(platform: String, modifier: Modifier = Modifier) {
-    Surface(
-        modifier = modifier,
-        shape = RoundedCornerShape(8.dp),
-        color = Color.Black.copy(alpha = 0.50f),
-    ) {
-        Text(
-            platform,
-            style = MaterialTheme.typography.labelSmall,
-            fontWeight = FontWeight.Bold,
-            color = Color.White,
-            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
-        )
-    }
-}
-
 @Composable
 private fun EmptyFilteredState(onClear: () -> Unit) {
-    Column(
-        Modifier.fillMaxSize().padding(horizontal = 32.dp),
-        verticalArrangement = Arrangement.Center,
-        horizontalAlignment = Alignment.CenterHorizontally,
+    val studio = StudioTheme.colors
+    StudioSurfaceCard(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(vertical = 12.dp),
+        containerColor = studio.mutedSurface,
+        borderColor = studio.borderSubtle,
     ) {
-        Icon(
-            Icons.Filled.Search,
-            contentDescription = null,
-            tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.45f),
-            modifier = Modifier.size(48.dp),
-        )
-        Spacer(Modifier.height(14.dp))
-        Text(
-            stringResource(R.string.library_empty_filtered_title),
-            style = MaterialTheme.typography.titleMedium,
-            fontWeight = FontWeight.Bold,
-        )
-        Spacer(Modifier.height(6.dp))
-        Text(
-            stringResource(R.string.library_empty_filtered_body),
-            style = MaterialTheme.typography.bodyMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            textAlign = TextAlign.Center,
-        )
-        Spacer(Modifier.height(16.dp))
-        FilledTonalButton(onClick = onClear, shape = RoundedCornerShape(12.dp)) {
-            Text(stringResource(R.string.library_search_clear))
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 24.dp, vertical = 28.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            Icon(
+                imageVector = StudioIcons.Search,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.55f),
+                modifier = Modifier.size(36.dp),
+            )
+            Spacer(Modifier.height(12.dp))
+            Text(
+                text = stringResource(R.string.library_empty_filtered_title),
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.Bold,
+                textAlign = TextAlign.Center,
+            )
+            Spacer(Modifier.height(6.dp))
+            Text(
+                text = stringResource(R.string.library_empty_filtered_body),
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                textAlign = TextAlign.Center,
+            )
+            Spacer(Modifier.height(16.dp))
+            FilledTonalButton(
+                onClick = onClear,
+                shape = RoundedCornerShape(10.dp),
+            ) {
+                Text(stringResource(R.string.library_search_clear))
+            }
         }
     }
 }
 
 @Composable
-private fun EmptyLibrary(onImport: () -> Unit) {
-    val bodyColor = MaterialTheme.colorScheme.primaryContainer
-    val screenColor = Color(0xFF19231E)
-    val accentColor = MaterialTheme.colorScheme.primary
-    val buttonColor = MaterialTheme.colorScheme.tertiary
+private fun filterChipLabel(filter: LibraryFilter): String = when (filter) {
+    LibraryFilter.ALL -> stringResource(R.string.library_filter_all)
+    LibraryFilter.RECENT -> stringResource(R.string.library_filter_recent)
+    LibraryFilter.FAVORITES -> stringResource(R.string.library_filter_favorites)
+    LibraryFilter.GBA -> "GBA"
+    LibraryFilter.GBC -> "GBC"
+    LibraryFilter.GB -> "GB"
+}
 
-    Column(
-        Modifier.fillMaxSize().padding(horizontal = 32.dp),
-        verticalArrangement = Arrangement.Center,
-        horizontalAlignment = Alignment.CenterHorizontally,
-    ) {
-        // Retro handheld hero illustration drawn in vector canvas.
-        Canvas(Modifier.size(width = 200.dp, height = 114.dp)) {
-            val w = size.width
-            val h = size.height
-            // Handheld shell
-            drawRoundRect(
-                color = bodyColor,
-                topLeft = Offset.Zero,
-                size = Size(w, h),
-                cornerRadius = CornerRadius(h * 0.28f),
-            )
-            // Center screen bezel
-            val sw = w * 0.46f
-            val sh = h * 0.62f
-            val sx = (w - sw) / 2f
-            val sy = (h - sh) / 2f
-            drawRoundRect(
-                color = screenColor,
-                topLeft = Offset(sx, sy),
-                size = Size(sw, sh),
-                cornerRadius = CornerRadius(12f),
-            )
-            // Pixel sunset glow inside screen
-            drawCircle(
-                color = Color(0xFFF1C487),
-                radius = sh * 0.22f,
-                center = Offset(sx + sw * 0.5f, sy + sh * 0.58f),
-            )
-            drawRect(
-                color = Color(0xFF284334),
-                topLeft = Offset(sx + 6f, sy + sh * 0.62f),
-                size = Size(sw - 12f, sh * 0.30f),
-            )
-            // Left D-pad
-            val dx = w * 0.14f
-            val dy = h * 0.48f
-            val arm = h * 0.26f
-            val thick = arm * 0.34f
-            drawRoundRect(
-                color = accentColor,
-                topLeft = Offset(dx - arm / 2f, dy - thick / 2f),
-                size = Size(arm, thick),
-                cornerRadius = CornerRadius(4f),
-            )
-            drawRoundRect(
-                color = accentColor,
-                topLeft = Offset(dx - thick / 2f, dy - arm / 2f),
-                size = Size(thick, arm),
-                cornerRadius = CornerRadius(4f),
-            )
-            // Right B / A buttons
-            drawCircle(
-                color = accentColor,
-                radius = h * 0.085f,
-                center = Offset(w * 0.82f, h * 0.58f),
-            )
-            drawCircle(
-                color = buttonColor,
-                radius = h * 0.085f,
-                center = Offset(w * 0.89f, h * 0.42f),
-            )
-        }
-        Spacer(Modifier.height(26.dp))
-        Text(
-            stringResource(R.string.library_empty_title),
-            style = MaterialTheme.typography.headlineSmall,
-            fontWeight = FontWeight.Bold,
-            textAlign = TextAlign.Center,
-        )
-        Spacer(Modifier.height(10.dp))
-        Text(
-            stringResource(R.string.library_empty_body),
-            style = MaterialTheme.typography.bodyMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            textAlign = TextAlign.Center,
-        )
-        Spacer(Modifier.height(26.dp))
-        Button(
-            onClick = onImport,
-            shape = RoundedCornerShape(14.dp),
-            contentPadding = PaddingValues(horizontal = 28.dp, vertical = 14.dp),
-        ) {
-            Icon(Icons.Filled.Add, contentDescription = null, modifier = Modifier.size(18.dp))
-            Spacer(Modifier.width(8.dp))
-            Text(stringResource(R.string.library_import), fontWeight = FontWeight.SemiBold)
-        }
-        Spacer(Modifier.height(14.dp))
-        Text(
-            stringResource(R.string.library_formats),
-            style = MaterialTheme.typography.labelSmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.65f),
-        )
-    }
+@Composable
+private fun filterTitle(filter: LibraryFilter): String = when (filter) {
+    LibraryFilter.ALL -> stringResource(R.string.library_all)
+    LibraryFilter.RECENT -> stringResource(R.string.library_filter_recent)
+    LibraryFilter.FAVORITES -> stringResource(R.string.library_filter_favorites)
+    LibraryFilter.GBA -> "GBA"
+    LibraryFilter.GBC -> "GBC"
+    LibraryFilter.GB -> "GB"
+}
+
+@Composable
+private fun sortLabel(sort: LibrarySort): String = when (sort) {
+    LibrarySort.RECENT -> stringResource(R.string.library_sort_recent)
+    LibrarySort.FAVORITE -> stringResource(R.string.library_sort_favorite)
+    LibrarySort.NAME -> stringResource(R.string.library_sort_name)
 }
 
 @Composable
@@ -1067,28 +1145,34 @@ private fun messageText(message: String): String = when (message) {
     else -> message
 }
 
-// The year is noise on a card, in either calendar style: "Dec 1, 2026" and "2026年12月1日".
 private val yearPattern = Regex("\\s*\\d{4}\\s*年?")
 
 @Composable
-private fun lastPlayed(game: Game): String {
+private fun rememberDateFormatter(): DateFormat {
+    val configuration = LocalConfiguration.current
+    val locale = ConfigurationCompat.getLocales(configuration)[0] ?: Locale.getDefault()
+    return remember(locale) {
+        DateFormat.getDateTimeInstance(DateFormat.MEDIUM, DateFormat.SHORT, locale)
+    }
+}
+
+@Composable
+private fun lastPlayedLabel(game: Game): String {
     val played = game.lastPlayedAt ?: return stringResource(R.string.library_never_played)
-    val stamp = DateFormat.getDateTimeInstance(DateFormat.MEDIUM, DateFormat.SHORT)
+    val stamp = rememberDateFormatter()
         .format(Date(played))
         .replace(yearPattern, "")
     return stringResource(R.string.library_last_played, stamp)
 }
 
 @Composable
-private fun subtitle(game: Game): String {
-    val size = android.text.format.Formatter.formatShortFileSize(
-        androidx.compose.ui.platform.LocalContext.current, game.sizeBytes,
-    )
+private fun cardSubtitle(game: Game): String {
+    val size = Formatter.formatShortFileSize(LocalContext.current, game.sizeBytes)
     val played = game.lastPlayedAt
     val whenText = if (played == null) {
         stringResource(R.string.library_never_played)
     } else {
-        DateFormat.getDateTimeInstance(DateFormat.MEDIUM, DateFormat.SHORT)
+        rememberDateFormatter()
             .format(Date(played))
             .replace(yearPattern, "")
     }

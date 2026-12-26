@@ -266,8 +266,25 @@ void EmulatorCore::SetFastForwardAudio(float volume, bool muteHighSpeed) {
   ResetAudioLocked();
 }
 
+void EmulatorCore::SetVideoFilter(int mode) {
+  if (mode < 0 || mode > 2) mode = 0;
+  videoFilter_.store(mode, std::memory_order_release);
+}
+
 void EmulatorCore::SetInput(uint32_t mask) {
   input_.store(mask, std::memory_order_release);
+}
+
+bool EmulatorCore::Reset() {
+  std::lock_guard<std::mutex> coreLock(coreMutex_);
+  if (!core_) return false;
+  input_.store(0, std::memory_order_release);
+  core_->reset(core_);
+  core_->setKeys(core_, 0);
+  ApplySpeedLocked();
+  std::lock_guard<std::mutex> audioLock(audioMutex_);
+  ResetAudioLocked();
+  return true;
 }
 
 void EmulatorCore::ResetAudioLocked() {

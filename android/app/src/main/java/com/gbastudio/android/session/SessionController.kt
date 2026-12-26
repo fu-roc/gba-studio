@@ -38,6 +38,8 @@ data class SessionUiState(
     val muted: Boolean = false,
     val error: String? = null,
     val batterySavedAt: Long? = null,
+    val videoFilter: Int = 0,
+    val quickSlotSavedAt: Long? = null,
 )
 
 sealed interface SessionEvent {
@@ -94,6 +96,7 @@ class SessionController(
     private var audioFocused = true
     private var fastForwardVolume = 0.5f
     private var muteHighSpeed = true
+    private var videoFilter = 0
 
     private var inputTouch = 0
     private var inputGamepad = 0
@@ -121,6 +124,7 @@ class SessionController(
                 romSha256 = sha,
                 displayName = displayName,
                 platform = platform,
+                videoFilter = videoFilter,
             )
 
             val newHandle = NativeBridge.nativeCreate()
@@ -142,12 +146,15 @@ class SessionController(
 
             handle = newHandle
             saveStore = store
+            val quickInfo = withContext(Dispatchers.IO) { store.quickStateInfo() }
             val corePlatform = if (result[1] == 1) "GBA" else if (platform == "GBC") "GBC" else "GB"
             _uiState.value = _uiState.value.copy(
                 state = SessionState.PAUSED,
                 platform = corePlatform,
                 width = result[2],
                 height = result[3],
+                videoFilter = videoFilter,
+                quickSlotSavedAt = quickInfo?.savedAtEpochMs,
             )
             runRequested = false
             lastSentMask = -1
@@ -155,6 +162,7 @@ class SessionController(
             NativeBridge.nativeSetSpeed(handle, _uiState.value.speed)
             NativeBridge.nativeSetMuted(handle, _uiState.value.muted)
             NativeBridge.nativeSetFastForwardAudio(handle, fastForwardVolume, muteHighSpeed)
+            NativeBridge.nativeSetVideoFilter(handle, videoFilter)
             startWritebackLoop()
             // Compose may have produced the Surface before the ROM finished
             // opening; attach it now that there is a core to render into.
@@ -213,7 +221,7 @@ class SessionController(
         saveStore = null
         romSha = null
         pendingSurface = null
-        _uiState.value = SessionUiState()
+        _uiState.value = SessionUiState(videoFilter = videoFilter)
         return true
     }
 
@@ -336,6 +344,24 @@ class SessionController(
         }
     }
 
+    suspend fun setVideoFilter(mode: Int) {
+        commandMutex.withLock {
+            val normalized = mode.coerceIn(0, 2)
+            videoFilter = normalized
+            if (handle != 0L) NativeBridge.nativeSetVideoFilter(handle, normalized)
+            _uiState.value = _uiState.value.copy(videoFilter = normalized)
+        }
+    }
+
+    suspend fun resetGame(): Boolean = commandMutex.withLock {
+        val h = handle
+        if (h == 0L) return@withLock false
+        clearInputLocked()
+        // Flush any dirty SRAM before resetting the core.
+        persistBatteryLocked()
+        NativeBridge.nativeReset(h)
+    }
+
     // ------------------------------------------------------------------ input
 
     /**
@@ -431,6 +457,33 @@ class SessionController(
     }
 
     suspend fun stateInfo(slot: Int): SavestateInfo? = saveStore?.stateInfo(slot)
+
+    suspend fun quickSave(): Boolean = commandMutex.withLock {
+        val h = handle
+        val store = saveStore ?: return@withLock false
+        if (h == 0L) return@withLock false
+        val payload = NativeBridge.nativeCaptureState(h) ?: return@withLock false
+        val platform = _uiState.value.platform
+        val ok = withContext(Dispatchers.IO) { store.writeQuickState(platform, payload) }
+        if (ok) {
+            val savedAt = withContext(Dispatchers.IO) { store.quickStateInfo()?.savedAtEpochMs }
+                ?: System.currentTimeMillis()
+            _uiState.value = _uiState.value.copy(quickSlotSavedAt = savedAt)
+        }
+        ok
+    }
+
+    suspend fun quickLoad(): Boolean = commandMutex.withLock {
+        val h = handle
+        val store = saveStore ?: return@withLock false
+        if (h == 0L) return@withLock false
+        val payload = withContext(Dispatchers.IO) { store.readQuickState() } ?: return@withLock false
+        NativeBridge.nativeRestoreState(h, payload)
+    }
+
+    suspend fun quickStateInfo(): SavestateInfo? = withContext(Dispatchers.IO) {
+        saveStore?.quickStateInfo()
+    }
 
     suspend fun stateForSync(sha: String, slot: Int): ByteArray? = commandMutex.withLock {
         if (romSha != sha || _uiState.value.platform != "GBA" || slot !in 1..8) return@withLock null

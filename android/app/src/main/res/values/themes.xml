@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <!-- A window background that matches the Compose surface, so the launch
-         frame never flashes white on a dark theme. -->
+    <!-- Window background follows light (#F7F6F0) / night (#161D19) studio paper
+         and pine tokens so cold launch never flashes the wrong polarity. -->
     <style name="Theme.GbaStudio" parent="android:Theme.Material.NoActionBar">
         <item name="android:windowBackground">@color/window_background</item>
         <item name="android:statusBarColor">@android:color/transparent</item>

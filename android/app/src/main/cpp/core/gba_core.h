@@ -81,9 +81,12 @@ class EmulatorCore {
   void SetSpeed(int speed);
   void SetMuted(bool muted);
   void SetFastForwardAudio(float volume, bool muteHighSpeed);
+  void SetVideoFilter(int mode);
   void SetInput(uint32_t mask);
+  bool Reset();
   int speed() const { return speed_.load(std::memory_order_relaxed); }
   bool muted() const { return muted_.load(std::memory_order_relaxed); }
+  int videoFilter() const { return videoFilter_.load(std::memory_order_acquire); }
 
   // Battery image of the cartridge, or false when the game has no save.
   bool SnapshotBattery(std::vector<uint8_t>* out);
@@ -149,6 +152,7 @@ class EmulatorCore {
   std::atomic<bool> stopRequested_{false};
   std::atomic<int> speed_{1};
   std::atomic<bool> muted_{false};
+  std::atomic<int> videoFilter_{0};
   std::atomic<uint32_t> input_{0};
   std::atomic<bool> batteryDirty_{false};
   std::atomic<uint64_t> audioUnderruns_{0};

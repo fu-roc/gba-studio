@@ -5,6 +5,7 @@
 #include <EGL/egl.h>
 #include <GLES2/gl2.h>
 
+#include <algorithm>
 #include <chrono>
 #include <cstring>
 #include <memory>
@@ -15,8 +16,7 @@
 namespace gbastudio {
 namespace {
 
-const char* kVertexShader = R"GLSL(
-attribute vec2 aPosition;
+const char* kVertexShader = R"GLSL(attribute vec2 aPosition;
 attribute vec2 aTexCoord;
 varying vec2 vTexCoord;
 void main() {
@@ -25,12 +25,32 @@ void main() {
 }
 )GLSL";
 
-const char* kFragmentShader = R"GLSL(
+const char* kFragmentShader = R"GLSL(#ifdef GL_FRAGMENT_PRECISION_HIGH
+precision highp float;
+#else
 precision mediump float;
+#endif
 varying vec2 vTexCoord;
 uniform sampler2D uTexture;
+uniform int uFilterMode;
+uniform vec2 uTexSize;
+uniform vec2 uOutputSize;
 void main() {
-  gl_FragColor = texture2D(uTexture, vTexCoord);
+  vec4 color = texture2D(uTexture, vTexCoord);
+  if (uFilterMode == 1) {
+    vec2 pixelScale = uOutputSize / max(uTexSize, vec2(1.0));
+    float minScale = min(pixelScale.x, pixelScale.y);
+    float visibility = smoothstep(1.8, 3.2, minScale);
+    if (visibility > 0.001) {
+      vec2 subpixel = fract(vTexCoord * uTexSize);
+      vec2 edgePx = min(subpixel, vec2(1.0) - subpixel) * pixelScale;
+      float halfLinePx = clamp(minScale * 0.085, 0.32, 0.95);
+      vec2 line = vec2(1.0) - smoothstep(halfLinePx * 0.45, halfLinePx * 1.35, edgePx);
+      float grid = max(line.x, line.y);
+      color.rgb *= 1.0 - grid * (0.20 * visibility);
+    }
+  }
+  gl_FragColor = color;
 }
 )GLSL";
 
@@ -98,6 +118,16 @@ void EglRenderer::Stop() {
   }
 }
 
+void EglRenderer::SetVideoFilter(int mode) {
+  if (mode < VIDEO_FILTER_PIXELATED || mode > VIDEO_FILTER_SMOOTH) {
+    mode = VIDEO_FILTER_PIXELATED;
+  }
+  const int previous = videoFilter_.exchange(mode, std::memory_order_acq_rel);
+  if (previous != mode) {
+    filterDirty_.store(true, std::memory_order_release);
+  }
+}
+
 bool EglRenderer::InitGl() {
   GLuint vs = CompileShader(GL_VERTEX_SHADER, kVertexShader);
   GLuint fs = CompileShader(GL_FRAGMENT_SHADER, kFragmentShader);
@@ -110,7 +140,18 @@ bool EglRenderer::InitGl() {
   glGetProgramiv(program_, GL_LINK_STATUS, &linked);
   glDeleteShader(vs);
   glDeleteShader(fs);
-  if (!linked) return false;
+  if (!linked) {
+    glDeleteProgram(program_);
+    program_ = 0;
+    return false;
+  }
+
+  aPositionLoc_ = glGetAttribLocation(program_, "aPosition");
+  aTexCoordLoc_ = glGetAttribLocation(program_, "aTexCoord");
+  uTextureLoc_ = glGetUniformLocation(program_, "uTexture");
+  uFilterModeLoc_ = glGetUniformLocation(program_, "uFilterMode");
+  uTexSizeLoc_ = glGetUniformLocation(program_, "uTexSize");
+  uOutputSizeLoc_ = glGetUniformLocation(program_, "uOutputSize");
 
   glGenTextures(1, &texture_);
   glBindTexture(GL_TEXTURE_2D, texture_);
@@ -120,9 +161,9 @@ bool EglRenderer::InitGl() {
   glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
 
   glGenBuffers(1, &vertexBuffer_);
-  // Matches the Compose stage colour (StageDeck #0A0C12) so the letterbox
-        // band disappears into the page instead of showing as a lighter slab.
-        glClearColor(0.039f, 0.047f, 0.071f, 1.0f);
+  // Matches the Compose stage colour (StageBlack #070A08) so the letterbox
+  // band disappears into the bezel instead of showing as a lighter slab.
+  glClearColor(0.0275f, 0.0392f, 0.0314f, 1.0f);
   return true;
 }
 
@@ -173,14 +214,14 @@ void EglRenderer::DestroyEglSurface() {
 }
 
 void EglRenderer::DrawFrame(const uint16_t* pixels, unsigned width, unsigned height) {
-  if (!eglSurface_) return;
+  if (!eglSurface_ || !program_) return;
   auto display = static_cast<EGLDisplay>(display_);
   auto surface = static_cast<EGLSurface>(eglSurface_);
   EGLint vw = 0;
   EGLint vh = 0;
   eglQuerySurface(display, surface, EGL_WIDTH, &vw);
   eglQuerySurface(display, surface, EGL_HEIGHT, &vh);
-  if (vw <= 0 || vh <= 0) return;
+  if (vw <= 0 || vh <= 0 || width == 0 || height == 0) return;
   viewWidth_ = static_cast<unsigned>(vw);
   viewHeight_ = static_cast<unsigned>(vh);
 
@@ -202,11 +243,17 @@ void EglRenderer::DrawFrame(const uint16_t* pixels, unsigned width, unsigned hei
        sx,  sy, 1.0f, 0.0f,
   };
 
+  const int filterMode = videoFilter_.load(std::memory_order_acquire);
+  const GLint glFilter = filterMode == VIDEO_FILTER_SMOOTH ? GL_LINEAR : GL_NEAREST;
+
   glViewport(0, 0, vw, vh);
   glClear(GL_COLOR_BUFFER_BIT);
   glUseProgram(program_);
 
+  glActiveTexture(GL_TEXTURE0);
   glBindTexture(GL_TEXTURE_2D, texture_);
+  glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, glFilter);
+  glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, glFilter);
   if (static_cast<int>(width) != textureWidth_ || static_cast<int>(height) != textureHeight_) {
     glTexImage2D(GL_TEXTURE_2D, 0, GL_RGB, static_cast<GLsizei>(width),
                  static_cast<GLsizei>(height), 0, GL_RGB, GL_UNSIGNED_SHORT_5_6_5, pixels);
@@ -217,17 +264,26 @@ void EglRenderer::DrawFrame(const uint16_t* pixels, unsigned width, unsigned hei
                     static_cast<GLsizei>(height), GL_RGB, GL_UNSIGNED_SHORT_5_6_5, pixels);
   }
 
+  if (uTextureLoc_ >= 0) glUniform1i(uTextureLoc_, 0);
+  if (uFilterModeLoc_ >= 0) glUniform1i(uFilterModeLoc_, filterMode);
+  if (uTexSizeLoc_ >= 0) {
+    glUniform2f(uTexSizeLoc_, static_cast<float>(width), static_cast<float>(height));
+  }
+  if (uOutputSizeLoc_ >= 0) {
+    glUniform2f(uOutputSizeLoc_, sx * static_cast<float>(vw), sy * static_cast<float>(vh));
+  }
+
   glBindBuffer(GL_ARRAY_BUFFER, vertexBuffer_);
   glBufferData(GL_ARRAY_BUFFER, sizeof(vertices), vertices, GL_DYNAMIC_DRAW);
-  GLint position = glGetAttribLocation(program_, "aPosition");
-  GLint texCoord = glGetAttribLocation(program_, "aTexCoord");
-  glEnableVertexAttribArray(static_cast<GLuint>(position));
-  glVertexAttribPointer(static_cast<GLuint>(position), 2, GL_FLOAT, GL_FALSE,
-                        4 * sizeof(float), nullptr);
-  glEnableVertexAttribArray(static_cast<GLuint>(texCoord));
-  glVertexAttribPointer(static_cast<GLuint>(texCoord), 2, GL_FLOAT, GL_FALSE,
-                        4 * sizeof(float), reinterpret_cast<void*>(2 * sizeof(float)));
-  glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+  if (aPositionLoc_ >= 0 && aTexCoordLoc_ >= 0) {
+    glEnableVertexAttribArray(static_cast<GLuint>(aPositionLoc_));
+    glVertexAttribPointer(static_cast<GLuint>(aPositionLoc_), 2, GL_FLOAT, GL_FALSE,
+                          4 * sizeof(float), nullptr);
+    glEnableVertexAttribArray(static_cast<GLuint>(aTexCoordLoc_));
+    glVertexAttribPointer(static_cast<GLuint>(aTexCoordLoc_), 2, GL_FLOAT, GL_FALSE,
+                          4 * sizeof(float), reinterpret_cast<void*>(2 * sizeof(float)));
+    glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+  }
   eglSwapBuffers(display, surface);
 }
 
@@ -273,6 +329,9 @@ void EglRenderer::ThreadMain() {
       // The first swap can acquire the resized EGL buffer. The next draw
       // paints that buffer even when the game's frame counter is paused.
       redrawsRemaining = 2;
+    }
+    if (filterDirty_.exchange(false, std::memory_order_acq_rel)) {
+      redrawsRemaining = std::max(redrawsRemaining, 2);
     }
 
     unsigned width = 0;

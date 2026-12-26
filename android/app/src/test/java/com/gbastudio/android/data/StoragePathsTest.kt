@@ -22,6 +22,7 @@ class StoragePathsTest {
         assertEquals(File(temporary.root, "saves/" + sha + "/battery.sav"), paths.batteryFile(sha))
         assertEquals(File(temporary.root, "saves/" + sha + "/battery.bak"), paths.batteryBackupFile(sha))
         assertEquals(File(temporary.root, "saves/" + sha + "/slot-4.state"), paths.stateFile(sha, 4))
+        assertEquals(File(temporary.root, "saves/" + sha + "/slot-quick.state"), paths.quickStateFile(sha))
     }
 
     @Test

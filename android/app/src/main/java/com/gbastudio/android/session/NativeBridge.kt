@@ -46,6 +46,10 @@ internal object NativeBridge {
     external fun nativeSetMuted(handle: Long, muted: Boolean)
     external fun nativeSetFastForwardAudio(handle: Long, volume: Float, muteHighSpeed: Boolean)
 
+    external fun nativeSetVideoFilter(handle: Long, mode: Int)
+
+    external fun nativeReset(handle: Long): Boolean
+
     external fun nativeSetInput(handle: Long, mask: Int)
 
     external fun nativePlatform(handle: Long): Int
@@ -59,4 +63,8 @@ internal object NativeBridge {
     external fun nativeCaptureState(handle: Long): ByteArray?
 
     external fun nativeRestoreState(handle: Long, payload: ByteArray): Boolean
+
+    fun setVideoFilter(handle: Long, mode: Int) = nativeSetVideoFilter(handle, mode)
+
+    fun reset(handle: Long): Boolean = nativeReset(handle)
 }

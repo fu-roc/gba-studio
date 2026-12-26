@@ -109,10 +109,106 @@ class SaveStoreTest {
     @Test
     fun `deleteAll removes every save for the game`() {
         val store = store(temporary.root)
+        val paths = StoragePaths(temporary.root)
         store.writeBattery(byteArrayOf(1))
         store.writeState(1, "gba", byteArrayOf(2))
+        store.writeQuickState("gba", byteArrayOf(3))
+        File(paths.saveDir(sha), "slot-quick.state.tmp").writeBytes(byteArrayOf(4))
         store.deleteAll()
         assertFalse(File(temporary.root, "saves/" + sha).exists())
         assertNull(store.readBattery())
+        assertNull(store.readQuickState())
+        assertNull(store.quickStateInfo())
+    }
+
+    @Test
+    fun `quick state round trips through atomic write and reports info`() {
+        val store = store(temporary.root)
+        val payload = ByteArray(48) { (it * 5).toByte() }
+        assertTrue(store.writeQuickState("GBA", payload))
+        assertArrayEquals(payload, store.readQuickState())
+        val info = store.quickStateInfo()
+        assertNotNull(info)
+        assertEquals("GBA", info!!.platform)
+        assertFalse(File(temporary.root, "saves/" + sha + "/slot-quick.state.tmp").exists())
+    }
+
+    @Test
+    fun `quick state enforces rom isolation and core build id`() {
+        val paths = StoragePaths(temporary.root)
+        val store = SaveStore(paths, sha)
+        val payload = byteArrayOf(10, 20, 30, 40)
+        assertTrue(store.writeQuickState("GBA", payload, coreBuildId = "core-v1"))
+        assertArrayEquals(payload, store.readQuickState(expectedCoreBuildId = "core-v1"))
+        assertNull(store.readQuickState(expectedCoreBuildId = "core-v2"))
+
+        // Copy quick state into another game's directory: ROM SHA guard must reject it.
+        val otherSha = "c".repeat(64)
+        paths.saveDir(otherSha).mkdirs()
+        paths.quickStateFile(sha).copyTo(paths.quickStateFile(otherSha), overwrite = true)
+        val otherStore = SaveStore(paths, otherSha)
+        assertNull(otherStore.readQuickState(expectedCoreBuildId = "core-v1"))
+    }
+
+    @Test
+    fun `corrupted quick state reads as null instead of throwing`() {
+        val store = store(temporary.root)
+        store.writeQuickState("GBA", byteArrayOf(1, 2, 3))
+        StoragePaths(temporary.root).quickStateFile(sha).writeBytes(byteArrayOf(0, 1, 2, 3))
+        assertNull(store.readQuickState())
+        assertNull(store.quickStateInfo())
+    }
+
+    @Test
+    fun `gameSaveSummary reports battery fallback, valid slots, and quick state`() {
+        val paths = StoragePaths(temporary.root)
+        val emptySummary = SaveStore.gameSaveSummary(paths, sha)
+        assertFalse(emptySummary.hasBatterySave)
+        assertNull(emptySummary.batteryModifiedAt)
+        assertEquals(0, emptySummary.stateCount)
+        assertFalse(emptySummary.hasQuickState)
+
+        val store = SaveStore(paths, sha)
+        assertTrue(store.writeBattery(byteArrayOf(1, 2, 3)))
+        assertTrue(store.writeState(1, "GBA", byteArrayOf(10, 11)))
+        assertTrue(store.writeState(5, "GBA", byteArrayOf(12, 13)))
+        // Write a corrupt state into slot 3; it must not be counted.
+        paths.stateFile(sha, 3).writeBytes(byteArrayOf(9, 9, 9, 9))
+        assertTrue(store.writeQuickState("GBA", byteArrayOf(21, 22)))
+
+        val fullSummary = store.gameSaveSummary()
+        assertTrue(fullSummary.hasBatterySave)
+        assertNotNull(fullSummary.batteryModifiedAt)
+        assertEquals(2, fullSummary.stateCount)
+        assertTrue(fullSummary.hasQuickState)
+
+        // Backup fallback when primary battery is zero-length.
+        assertTrue(store.writeBattery(byteArrayOf(4, 5, 6)))
+        paths.batteryFile(sha).writeBytes(ByteArray(0))
+        val fallbackSummary = SaveStore.gameSaveSummary(paths, sha)
+        assertTrue(fallbackSummary.hasBatterySave)
+        assertNotNull(fallbackSummary.batteryModifiedAt)
+    }
+
+    @Test
+    fun `storageSummary totals roms and saves across games`() {
+        val paths = StoragePaths(temporary.root)
+        assertEquals(StorageSummary(0L, 0L, 0), SaveStore.storageSummary(paths))
+
+        paths.ensureDirectories()
+        val sha1 = "a".repeat(64)
+        val sha2 = "d".repeat(64)
+        paths.romFile(sha1).writeBytes(ByteArray(1024))
+        paths.romFile(sha2).writeBytes(ByteArray(2048))
+        val store1 = SaveStore(paths, sha1)
+        val store2 = SaveStore(paths, sha2)
+        assertTrue(store1.writeBattery(ByteArray(512) { 1 }))
+        assertTrue(store2.writeQuickState("GBA", ByteArray(64) { 2 }))
+
+        val summary = SaveStore.storageSummary(paths)
+        assertEquals(2, summary.romCount)
+        assertEquals(3072L, summary.romBytes)
+        val expectedSaveBytes = paths.batteryFile(sha1).length() + paths.quickStateFile(sha2).length()
+        assertEquals(expectedSaveBytes, summary.saveBytes)
     }
 }

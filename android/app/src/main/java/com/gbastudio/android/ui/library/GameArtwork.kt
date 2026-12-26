@@ -1,12 +1,20 @@
 package com.gbastudio.android.ui.library
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.CornerRadius
@@ -18,147 +26,207 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.rotate
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.gbastudio.android.ui.theme.StudioIcons
+import com.gbastudio.android.ui.theme.StudioTheme
 
 /**
- * Stylized cartridge label art derived deterministically from a ROM's SHA-256.
+ * Disciplined cartridge plate artwork aligned with GBA Studio Desktop's
+ * botanical platform triad (GBA Sage, GB Warm Ochre, GBC Terracotta).
  *
- * Each ROM keeps a consistent colour pair and retro geometric motif inside a
- * subtle cartridge frame (top grip ridges, recessed label border, soft sheen)
- * so the library reads like a physical cartridge collection rather than raw
- * file names.
+ * Keeps a calm, unified shelf identity while giving each ROM a deterministic
+ * geometric pattern within its platform hue family and a crisp title monogram.
  */
 @Composable
 fun GameArtwork(
     sha256: String,
     modifier: Modifier = Modifier,
-    corner: Int = 14,
+    title: String = "",
+    corner: Int = 12,
     platform: String = "GBA",
 ) {
-    val art = remember(sha256, platform) { artFor(sha256, platform) }
+    val (container, onContainer) = StudioTheme.colors.platformColors(platform)
+    val seed = remember(sha256) { artworkSeed(sha256) }
+    val monogram = remember(title) { titleMonogram(title) }
+    val shape = RoundedCornerShape(corner.dp)
+
     Box(
-        modifier
-            .clip(RoundedCornerShape(corner.dp))
-            .background(art.shell),
+        modifier = modifier
+            .clip(shape)
+            .background(container),
+        contentAlignment = Alignment.Center,
     ) {
         Canvas(Modifier.fillMaxSize()) {
+            if (size.width < 1f || size.height < 1f) return@Canvas
             val w = size.width
             val h = size.height
-            val padX = (w * 0.055f).coerceIn(4f, 10f)
-            val topRidgeBand = (h * 0.13f).coerceIn(8f, 16f)
-            val padBottom = (h * 0.06f).coerceIn(4f, 10f)
 
-            // Cartridge shell top grip grooves.
-            val grooveY1 = topRidgeBand * 0.34f
-            val grooveY2 = topRidgeBand * 0.66f
-            val grooveStroke = (h * 0.018f).coerceIn(1.5f, 2.8f)
-            drawLine(
-                color = Color.White.copy(alpha = 0.14f),
-                start = Offset(padX * 1.4f, grooveY1),
-                end = Offset(w - padX * 1.4f, grooveY1),
-                strokeWidth = grooveStroke,
-                cap = StrokeCap.Round,
-            )
-            drawLine(
-                color = Color.Black.copy(alpha = 0.24f),
-                start = Offset(padX * 1.4f, grooveY2),
-                end = Offset(w - padX * 1.4f, grooveY2),
-                strokeWidth = grooveStroke,
-                cap = StrokeCap.Round,
-            )
-
-            // Recessed cartridge sticker label.
-            val labelLeft = padX
-            val labelTop = topRidgeBand
-            val labelWidth = (w - padX * 2f).coerceAtLeast(1f)
-            val labelHeight = (h - topRidgeBand - padBottom).coerceAtLeast(1f)
-            val labelRadius = CornerRadius(minOf(labelWidth, labelHeight) * 0.12f)
-
-            drawRoundRect(
+            // Soft tonal depth strictly inside the platform's own color family.
+            drawRect(
                 brush = Brush.linearGradient(
-                    colors = art.background,
-                    start = Offset(labelLeft, labelTop),
-                    end = Offset(labelLeft + labelWidth, labelTop + labelHeight),
-                ),
-                topLeft = Offset(labelLeft, labelTop),
-                size = Size(labelWidth, labelHeight),
-                cornerRadius = labelRadius,
-            )
-
-            // Geometric motif inside label bounds.
-            drawMotif(
-                seed = art.seed,
-                origin = Offset(labelLeft, labelTop),
-                area = Size(labelWidth, labelHeight),
-                ink = art.ink,
-                accent = art.accent,
-            )
-
-            // Soft diagonal gloss across the sticker.
-            drawRoundRect(
-                brush = Brush.verticalGradient(
                     colors = listOf(
-                        Color.White.copy(alpha = 0.18f),
                         Color.Transparent,
-                        Color.Black.copy(alpha = 0.22f),
+                        onContainer.copy(alpha = 0.09f),
                     ),
-                    startY = labelTop,
-                    endY = labelTop + labelHeight,
+                    start = Offset(0f, 0f),
+                    end = Offset(w, h),
                 ),
-                topLeft = Offset(labelLeft, labelTop),
-                size = Size(labelWidth, labelHeight),
-                cornerRadius = labelRadius,
             )
 
-            // Inner label bezel highlight.
+            // Molded cartridge top grip ridges echoing physical GBA/GB shells.
+            val ridgeBand = (h * 0.16f).coerceIn(10f, 18f)
+            val padX = (w * 0.07f).coerceIn(6f, 14f)
+            val ridgeStroke = (h * 0.016f).coerceIn(1.2f, 2.2f)
+            drawLine(
+                color = onContainer.copy(alpha = 0.18f),
+                start = Offset(padX, ridgeBand * 0.40f),
+                end = Offset(w - padX * 1.4f, ridgeBand * 0.40f),
+                strokeWidth = ridgeStroke,
+                cap = StrokeCap.Round,
+            )
+            drawLine(
+                color = onContainer.copy(alpha = 0.11f),
+                start = Offset(padX, ridgeBand * 0.72f),
+                end = Offset(w - padX * 1.4f, ridgeBand * 0.72f),
+                strokeWidth = ridgeStroke,
+                cap = StrokeCap.Round,
+            )
+
+            // Subtle deterministic micro-motif restricted to the platform ink tone.
+            val areaTop = ridgeBand
+            val areaHeight = (h - ridgeBand).coerceAtLeast(1f)
+            drawBotanicalMotif(
+                seed = seed,
+                origin = Offset(0f, areaTop),
+                area = Size(w, areaHeight),
+                tintSoft = onContainer.copy(alpha = 0.065f),
+                tintMid = onContainer.copy(alpha = 0.115f),
+            )
+
+            // Subtle recessed inner label hairline.
+            val inset = (minOf(w, h) * 0.06f).coerceIn(4f, 8f)
             drawRoundRect(
-                color = Color.White.copy(alpha = 0.16f),
-                topLeft = Offset(labelLeft, labelTop),
-                size = Size(labelWidth, labelHeight),
-                cornerRadius = labelRadius,
+                color = onContainer.copy(alpha = 0.12f),
+                topLeft = Offset(inset, ridgeBand + inset * 0.4f),
+                size = Size((w - inset * 2f).coerceAtLeast(1f), (h - ridgeBand - inset * 1.4f).coerceAtLeast(1f)),
+                cornerRadius = CornerRadius(8f, 8f),
                 style = Stroke(width = 1.2f),
             )
+        }
+
+        // Clean centered monogram / cartridge emblem.
+        Surface(
+            shape = RoundedCornerShape(10.dp),
+            color = onContainer.copy(alpha = 0.10f),
+            border = BorderStroke(1.dp, onContainer.copy(alpha = 0.22f)),
+            modifier = Modifier.padding(top = 6.dp),
+        ) {
+            Box(
+                modifier = Modifier.size(width = 50.dp, height = 38.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                if (monogram != null) {
+                    Text(
+                        text = monogram,
+                        style = MaterialTheme.typography.titleMedium.copy(
+                            fontSize = 16.sp,
+                            fontWeight = FontWeight.Bold,
+                            letterSpacing = (-0.3).sp,
+                        ),
+                        color = onContainer,
+                        maxLines = 1,
+                    )
+                } else {
+                    Icon(
+                        imageVector = StudioIcons.Cartridge,
+                        contentDescription = null,
+                        tint = onContainer,
+                        modifier = Modifier.size(22.dp),
+                    )
+                }
+            }
         }
     }
 }
 
-private class Art(
-    val seed: Long,
-    val shell: Color,
-    val background: List<Color>,
-    val ink: Color,
-    val accent: Color,
-)
-
-private fun artFor(sha256: String, platform: String): Art {
-    var seed = 0x9E3779B97F4A7C15uL.toLong()
-    for (i in 0 until minOf(16, sha256.length)) {
-        seed = seed * 31 + sha256[i].code
+/**
+ * Compact 48dp cartridge badge mirroring desktop `.cartridge-icon` for list rows
+ * and action sheet headers.
+ */
+@Composable
+fun CompactCartridgeIcon(
+    sha256: String,
+    title: String,
+    platform: String,
+    modifier: Modifier = Modifier,
+) {
+    val (container, onContainer) = StudioTheme.colors.platformColors(platform)
+    val monogram = remember(title, sha256) { titleMonogram(title) }
+    Surface(
+        modifier = modifier.size(48.dp),
+        shape = RoundedCornerShape(10.dp),
+        color = container,
+        border = BorderStroke(1.dp, onContainer.copy(alpha = 0.18f)),
+    ) {
+        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+            if (monogram != null) {
+                Text(
+                    text = monogram,
+                    style = MaterialTheme.typography.titleSmall.copy(
+                        fontWeight = FontWeight.Bold,
+                        letterSpacing = (-0.2).sp,
+                    ),
+                    color = onContainer,
+                    maxLines = 1,
+                )
+            } else {
+                Icon(
+                    imageVector = StudioIcons.Cartridge,
+                    contentDescription = null,
+                    tint = onContainer,
+                    modifier = Modifier.size(22.dp),
+                )
+            }
+        }
     }
-    val hue = ((seed ushr 7) % 360L).toFloat()
-    val shift = (((seed ushr 17) % 44L) - 22L).toFloat()
-    val top = Color.hsl(hue, 0.50f, 0.36f)
-    val bottom = Color.hsl((hue + shift + 360f) % 360f, 0.58f, 0.21f)
-    val shell = when (platform.uppercase()) {
-        "GB" -> Color(0xFF474B45)
-        "GBC" -> Color(0xFF2D3F47)
-        else -> Color(0xFF2C3531)
-    }
-    return Art(
-        seed = seed,
-        shell = shell,
-        background = listOf(top, bottom),
-        ink = Color.White.copy(alpha = 0.14f),
-        accent = Color.White.copy(alpha = 0.28f),
-    )
 }
 
-private fun DrawScope.drawMotif(
+internal fun titleMonogram(rawTitle: String): String? {
+    val clean = cleanGameTitle(rawTitle).trim()
+    if (clean.isEmpty()) return null
+    val firstChar = clean.firstOrNull { it.isLetterOrDigit() } ?: return null
+    // Single CJK / ideograph reads cleanly as a bold studio stamp.
+    if (firstChar.code > 0x024F) return firstChar.toString()
+
+    val words = clean.split(Regex("[\\s_\\-.:()\\[\\]]+"))
+        .mapNotNull { token -> token.firstOrNull { it.isLetterOrDigit() } }
+    if (words.size >= 2) {
+        return "${words[0].uppercaseChar()}${words[1].uppercaseChar()}"
+    }
+    val letters = clean.filter { it.isLetterOrDigit() }
+    return when {
+        letters.length >= 2 -> "${letters[0].uppercaseChar()}${letters[1].uppercaseChar()}"
+        letters.length == 1 -> letters[0].uppercaseChar().toString()
+        else -> null
+    }
+}
+
+private fun artworkSeed(sha256: String): Long {
+    var seed = 0x9E3779B97F4A7C15uL.toLong()
+    for (i in 0 until minOf(16, sha256.length)) {
+        seed = seed * 31L + sha256[i].code
+    }
+    return seed
+}
+
+private fun DrawScope.drawBotanicalMotif(
     seed: Long,
     origin: Offset,
     area: Size,
-    ink: Color,
-    accent: Color,
+    tintSoft: Color,
+    tintMid: Color,
 ) {
     val w = area.width
     val h = area.height
@@ -166,77 +234,66 @@ private fun DrawScope.drawMotif(
     val oy = origin.y
     when ((seed ushr 3) % 4L) {
         0L -> {
-            // Retro pixel sprite grid.
-            val cell = minOf(w, h) / 5.5f
-            for (col in 0 until 4) {
-                for (row in 0 until 3) {
-                    if ((seed ushr (col * 3 + row)) and 1L == 0L) continue
+            // Subtle pixel dot matrix in upper-right quadrant.
+            val step = (minOf(w, h) / 6.2f).coerceAtLeast(6f)
+            for (col in 0 until 5) {
+                for (row in 0 until 4) {
+                    if (((seed ushr (col * 4 + row)) and 1L) == 0L) continue
                     drawRoundRect(
-                        color = if ((col + row) % 2 == 0) ink else accent,
+                        color = if ((col + row) % 2 == 0) tintSoft else tintMid,
                         topLeft = Offset(
-                            x = ox + w * 0.12f + col * cell * 1.15f,
-                            y = oy + h * 0.18f + row * cell * 1.15f,
+                            x = ox + w * 0.56f + col * step * 0.85f,
+                            y = oy + h * 0.14f + row * step * 0.85f,
                         ),
-                        size = Size(cell * 0.78f, cell * 0.78f),
-                        cornerRadius = CornerRadius(cell * 0.16f),
+                        size = Size(step * 0.48f, step * 0.48f),
+                        cornerRadius = CornerRadius(step * 0.14f, step * 0.14f),
                     )
                 }
             }
         }
 
         1L -> {
-            // Retro racing diagonal stripes.
-            val cx = ox + w / 2f
-            val cy = oy + h / 2f
-            rotate(-24f, Offset(cx, cy)) {
-                var x = ox - w * 0.3f
-                var index = 0
-                while (x < ox + w * 1.4f) {
+            // Calm diagonal studio pinstripes.
+            rotate(-24f, Offset(ox + w * 0.5f, oy + h * 0.5f)) {
+                var x = ox - w * 0.25f
+                var idx = 0
+                val spacing = (w / 6.5f).coerceAtLeast(12f)
+                while (x < ox + w * 1.35f) {
                     drawRect(
-                        color = if (index % 2 == 0) ink else accent,
-                        topLeft = Offset(x, oy - h * 0.4f),
-                        size = Size(w / 7f, h * 1.8f),
+                        color = if (idx % 2 == 0) tintSoft else tintMid,
+                        topLeft = Offset(x, oy - h * 0.35f),
+                        size = Size(spacing * 0.26f, h * 1.7f),
                     )
-                    x += w / 3.4f
-                    index++
+                    x += spacing
+                    idx++
                 }
             }
         }
 
         2L -> {
-            // Concentric radar / wave rings.
-            val center = Offset(ox + w * 0.68f, oy + h * 0.52f)
-            for (ring in 3 downTo 1) {
+            // Concentric botanical radar rings anchored at right edge.
+            val center = Offset(ox + w * 0.82f, oy + h * 0.62f)
+            val baseR = minOf(w, h) * 0.22f
+            for (ring in 1..3) {
                 drawCircle(
-                    color = if (ring % 2 == 0) accent else ink,
-                    radius = minOf(w, h) * 0.17f * ring,
+                    color = if (ring % 2 == 0) tintMid else tintSoft,
+                    radius = baseR * ring,
                     center = center,
-                    style = Stroke(width = minOf(w, h) * 0.05f),
+                    style = Stroke(width = (minOf(w, h) * 0.032f).coerceAtLeast(1.5f)),
                 )
             }
         }
 
         else -> {
-            // Forward speed chevrons.
-            val step = w / 5.2f
-            val stroke = minOf(w, h) * 0.065f
+            // Clean forward speed chevrons along right edge.
+            val step = (w / 7f).coerceAtLeast(10f)
+            val stroke = (minOf(w, h) * 0.045f).coerceAtLeast(2f)
             for (i in 0 until 3) {
-                val x = ox + w * 0.24f + i * step * 0.85f
-                val mid = Offset(x + step * 0.5f, oy + h * 0.5f)
-                drawLine(
-                    color = if (i % 2 == 0) accent else ink,
-                    start = Offset(x, oy + h * 0.24f),
-                    end = mid,
-                    strokeWidth = stroke,
-                    cap = StrokeCap.Round,
-                )
-                drawLine(
-                    color = if (i % 2 == 0) accent else ink,
-                    start = mid,
-                    end = Offset(x, oy + h * 0.76f),
-                    strokeWidth = stroke,
-                    cap = StrokeCap.Round,
-                )
+                val x = ox + w * 0.60f + i * step * 0.72f
+                val mid = Offset(x + step * 0.42f, oy + h * 0.50f)
+                val color = if (i == 1) tintMid else tintSoft
+                drawLine(color, Offset(x, oy + h * 0.22f), mid, stroke, StrokeCap.Round)
+                drawLine(color, mid, Offset(x, oy + h * 0.78f), stroke, StrokeCap.Round)
             }
         }
     }

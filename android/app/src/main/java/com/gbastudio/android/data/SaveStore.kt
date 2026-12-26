@@ -48,36 +48,53 @@ class SaveStore(private val paths: StoragePaths, private val sha: String) {
         }
     }
 
-    fun readState(slot: Int): ByteArray? {
-        val file = paths.stateFile(sha, slot)
+    fun readState(slot: Int): ByteArray? = readStateFile(paths.stateFile(sha, slot), SavestateContainer.currentCoreBuildId())
+
+    fun stateInfo(slot: Int): SavestateInfo? = SavestateContainer.info(paths.stateFile(sha, slot))
+
+    @Synchronized
+    fun writeState(slot: Int, platform: String, payload: ByteArray): Boolean =
+        writeStateFile(paths.stateFile(sha, slot), platform, payload, SavestateContainer.currentCoreBuildId())
+
+    fun readQuickState(expectedCoreBuildId: String = SavestateContainer.currentCoreBuildId()): ByteArray? =
+        readStateFile(paths.quickStateFile(sha), expectedCoreBuildId)
+
+    fun quickStateInfo(): SavestateInfo? = SavestateContainer.info(paths.quickStateFile(sha))
+
+    @Synchronized
+    fun writeQuickState(
+        platform: String,
+        payload: ByteArray,
+        coreBuildId: String = SavestateContainer.currentCoreBuildId(),
+    ): Boolean = writeStateFile(paths.quickStateFile(sha), platform, payload, coreBuildId)
+
+    fun gameSaveSummary(): GameSaveSummary = gameSaveSummary(paths, sha)
+
+    fun storageSummary(): StorageSummary = storageSummary(paths)
+
+    private fun readStateFile(file: File, expectedCoreBuildId: String): ByteArray? {
         if (!file.exists()) return null
         return try {
-            val container = SavestateContainer.parse(file.readBytes())
+            val container = SavestateContainer.parse(file.readBytes(), expectedCoreBuildId)
             if (container == null || container.romSha256 != sha) null else container.payload
         } catch (e: Exception) {
             null
         }
     }
 
-    fun stateInfo(slot: Int): SavestateInfo? {
-        val file = paths.stateFile(sha, slot)
-        if (!file.exists()) return null
-        return try {
-            SavestateContainer.info(file.readBytes())
-        } catch (e: Exception) {
-            null
-        }
-    }
-
-    @Synchronized
-    fun writeState(slot: Int, platform: String, payload: ByteArray): Boolean {
+    private fun writeStateFile(
+        target: File,
+        platform: String,
+        payload: ByteArray,
+        coreBuildId: String,
+    ): Boolean {
+        if (payload.isEmpty()) return false
         paths.saveDir(sha).mkdirs()
-        val target = paths.stateFile(sha, slot)
         val bytes = SavestateContainer.build(
             romSha256 = sha,
             platform = platform,
             payload = payload,
-            coreBuildId = SavestateContainer.currentCoreBuildId(),
+            coreBuildId = coreBuildId,
         )
         return writeAtomically(target, bytes)
     }
@@ -127,10 +144,68 @@ class SaveStore(private val paths: StoragePaths, private val sha: String) {
             }
             return if (length in 1..MAX_BATTERY_BYTES) buffer.copyOf(length) else null
         }
+
+        fun gameSaveSummary(paths: StoragePaths, sha: String): GameSaveSummary {
+            val primary = paths.batteryFile(sha)
+            val backup = paths.batteryBackupFile(sha)
+            val activeBattery = when {
+                primary.isFile && primary.length() in 1L..MAX_BATTERY_BYTES.toLong() -> primary
+                backup.isFile && backup.length() in 1L..MAX_BATTERY_BYTES.toLong() -> backup
+                else -> null
+            }
+            var stateCount = 0
+            for (slot in 1..8) {
+                if (SavestateContainer.info(paths.stateFile(sha, slot)) != null) {
+                    stateCount++
+                }
+            }
+            val hasQuickState = SavestateContainer.info(paths.quickStateFile(sha)) != null
+            return GameSaveSummary(
+                hasBatterySave = activeBattery != null,
+                batteryModifiedAt = activeBattery?.lastModified()?.takeIf { it > 0L },
+                stateCount = stateCount,
+                hasQuickState = hasQuickState,
+            )
+        }
+
+        fun storageSummary(paths: StoragePaths): StorageSummary {
+            var romBytes = 0L
+            var romCount = 0
+            paths.romsDir.listFiles()?.forEach { file ->
+                if (file.isFile) {
+                    romCount++
+                    romBytes += file.length()
+                }
+            }
+            var saveBytes = 0L
+            if (paths.savesDir.isDirectory) {
+                paths.savesDir.walkTopDown().forEach { file ->
+                    if (file.isFile) saveBytes += file.length()
+                }
+            }
+            return StorageSummary(
+                romBytes = romBytes,
+                saveBytes = saveBytes,
+                romCount = romCount,
+            )
+        }
     }
 }
 
 data class SavestateInfo(val savedAtEpochMs: Long, val platform: String)
+
+data class GameSaveSummary(
+    val hasBatterySave: Boolean,
+    val batteryModifiedAt: Long?,
+    val stateCount: Int,
+    val hasQuickState: Boolean,
+)
+
+data class StorageSummary(
+    val romBytes: Long,
+    val saveBytes: Long,
+    val romCount: Int,
+)
 
 /**
  * Savestate container v1:
@@ -177,17 +252,18 @@ object SavestateContainer {
 
     data class Parsed(val romSha256: String, val platform: String, val payload: ByteArray)
 
-    fun parse(bytes: ByteArray): Parsed? {
+    fun parse(bytes: ByteArray): Parsed? = parse(bytes, currentCoreBuildId())
+
+    fun parse(bytes: ByteArray, expectedCoreBuildId: String): Parsed? {
         val header = headerOf(bytes) ?: return null
         val romSha = field(header, "romSha256") ?: return null
         val platform = field(header, "platform") ?: return null
         val payloadLength = field(header, "payloadLength")?.toIntOrNull() ?: return null
         if (field(header, "formatVersion") != "1") return null
         val sourceCore = field(header, "coreBuildId")
-        val currentCore = currentCoreBuildId()
         val legacyCore = sourceCore == "mGBA-0.10.5+gba-studio-android-1" &&
-            currentCore == "mGBA-0.11-134f589+gba-studio-android-1" && platform in setOf("GBA", "GB", "GBC")
-        if (sourceCore != currentCore && !legacyCore) return null
+            expectedCoreBuildId == "mGBA-0.11-134f589+gba-studio-android-1" && platform in setOf("GBA", "GB", "GBC")
+        if (sourceCore != expectedCoreBuildId && !legacyCore) return null
         val expected = field(header, "payloadSha256") ?: return null
         val offset = 8 + headerLength(bytes)!!
         if (payloadLength <= 0 || payloadLength != bytes.size - offset) return null
@@ -198,9 +274,43 @@ object SavestateContainer {
 
     fun info(bytes: ByteArray): SavestateInfo? {
         val header = headerOf(bytes) ?: return null
+        return infoFromHeader(header)
+    }
+
+    fun info(file: File): SavestateInfo? {
+        if (!file.isFile) return null
+        return try {
+            val fileLength = file.length()
+            if (fileLength < 8L) return null
+            file.inputStream().use { input ->
+                val prefix = ByteArray(8)
+                if (readFully(input, prefix) < 8) return null
+                if (String(prefix, 0, 4, Charsets.US_ASCII) != MAGIC) return null
+                val length = ByteBuffer.wrap(prefix, 4, 4).order(ByteOrder.LITTLE_ENDIAN).int
+                if (length <= 0 || length > MAX_HEADER || 8L + length > fileLength) return null
+                val headerBytes = ByteArray(length)
+                if (readFully(input, headerBytes) < length) return null
+                infoFromHeader(String(headerBytes, Charsets.UTF_8))
+            }
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    private fun infoFromHeader(header: String): SavestateInfo? {
         val savedAt = field(header, "savedAtEpochMs")?.toLongOrNull() ?: return null
         val platform = field(header, "platform") ?: return null
         return SavestateInfo(savedAt, platform)
+    }
+
+    private fun readFully(input: InputStream, buffer: ByteArray): Int {
+        var total = 0
+        while (total < buffer.size) {
+            val read = input.read(buffer, total, buffer.size - total)
+            if (read <= 0) break
+            total += read
+        }
+        return total
     }
 
     private fun headerLength(bytes: ByteArray): Int? {

@@ -12,10 +12,8 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalView
 import androidx.core.view.WindowCompat
@@ -23,9 +21,10 @@ import androidx.lifecycle.lifecycleScope
 import androidx.navigation.NavType
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
+import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
-import com.gbastudio.android.ui.game.GameLayout
+import com.gbastudio.android.data.UpdateCheckState
 import com.gbastudio.android.ui.game.GameRoute
 import com.gbastudio.android.ui.library.LibraryRoute
 import com.gbastudio.android.ui.library.LibraryViewModel
@@ -55,81 +54,70 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
-        val settings = getSharedPreferences("settings", Context.MODE_PRIVATE)
 
         setContent {
-            var themeMode by remember { mutableStateOf(settings.getString("theme_mode", ThemeMode.SYSTEM) ?: ThemeMode.SYSTEM) }
-            var buttonVibration by remember { mutableStateOf(settings.getBoolean("button_vibration", true)) }
-            var defaultControlOpacity by remember {
-                mutableStateOf(
-                    settings.getFloat("control_opacity", GameLayout.DEFAULT_OPACITY)
-                        .coerceIn(GameLayout.MIN_OPACITY, 1f),
-                )
-            }
-            var fastForwardVolume by remember {
-                mutableStateOf(settings.getFloat("fast_forward_volume", 0.5f).coerceIn(0f, 1f))
-            }
-            var muteHighSpeed by remember { mutableStateOf(settings.getBoolean("mute_high_speed", true)) }
-
+            val appSettings by container.settingsRepository.settings.collectAsState()
             val systemDark = isSystemInDarkTheme()
-            val darkTheme = when (themeMode) {
+            val darkTheme = when (appSettings.themeMode) {
                 ThemeMode.LIGHT -> false
                 ThemeMode.DARK -> true
                 else -> systemDark
             }
 
+            val navController = rememberNavController()
+            val currentBackStackEntry by navController.currentBackStackEntryAsState()
+            val currentRoute = currentBackStackEntry?.destination?.route
+            val inGame = currentRoute?.startsWith("game/") == true
+            val lightSystemBars = !darkTheme && !inGame
+
             val view = LocalView.current
             SideEffect {
                 val controller = WindowCompat.getInsetsController(window, view)
-                controller.isAppearanceLightStatusBars = !darkTheme
-                controller.isAppearanceLightNavigationBars = !darkTheme
+                controller.isAppearanceLightStatusBars = lightSystemBars
+                controller.isAppearanceLightNavigationBars = lightSystemBars
             }
 
-            LaunchedEffect(fastForwardVolume, muteHighSpeed) {
-                container.session.setFastForwardAudio(fastForwardVolume, muteHighSpeed)
+            LaunchedEffect(appSettings.fastForwardVolume, appSettings.muteAtHighSpeed) {
+                container.session.setFastForwardAudio(
+                    appSettings.fastForwardVolume,
+                    appSettings.muteAtHighSpeed,
+                )
+            }
+
+            LaunchedEffect(appSettings.videoFilter) {
+                container.session.setVideoFilter(appSettings.videoFilter.nativeId)
+            }
+
+            LaunchedEffect(Unit) {
+                if (container.settingsRepository.settings.value.checkUpdatesOnStartup &&
+                    container.updateChecker.state.value is UpdateCheckState.Idle
+                ) {
+                    container.updateChecker.checkForUpdates(silent = true)
+                }
             }
 
             GbaStudioTheme(darkTheme = darkTheme) {
                 Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
-                    val navController = rememberNavController()
                     NavHost(navController = navController, startDestination = "library") {
                         composable("library") {
                             LibraryRoute(
                                 viewModel = libraryViewModel,
+                                updateChecker = container.updateChecker,
+                                settingsRepository = container.settingsRepository,
                                 onOpenGame = { game -> navController.navigate("game/${game.sha256}") },
                                 onOpenSettings = { navController.navigate("settings") },
                             )
                         }
                         composable("settings") {
                             SettingsScreen(
-                                themeMode = themeMode,
-                                onThemeMode = { mode ->
-                                    themeMode = mode
-                                    settings.edit().putString("theme_mode", mode).apply()
-                                },
-                                buttonVibration = buttonVibration,
-                                onButtonVibration = { enabled ->
-                                    settings.edit().putBoolean("button_vibration", enabled).apply()
-                                    buttonVibration = enabled
-                                },
-                                defaultControlOpacity = defaultControlOpacity,
-                                onDefaultControlOpacity = { opacity ->
-                                    defaultControlOpacity = opacity
-                                    settings.edit().putFloat("control_opacity", opacity).apply()
-                                },
-                                language = LocaleManager.current(this@MainActivity),
-                                fastForwardVolume = fastForwardVolume,
-                                onFastForwardVolume = { volume ->
-                                    fastForwardVolume = volume
-                                    settings.edit().putFloat("fast_forward_volume", volume).apply()
-                                },
-                                muteHighSpeed = muteHighSpeed,
-                                onMuteHighSpeed = { enabled ->
-                                    muteHighSpeed = enabled
-                                    settings.edit().putBoolean("mute_high_speed", enabled).apply()
-                                },
+                                settingsRepository = container.settingsRepository,
+                                paths = container.storage,
+                                syncClient = container.saveSync,
+                                updateChecker = container.updateChecker,
+                                currentLanguage = LocaleManager.current(this@MainActivity),
                                 onLanguage = { tag ->
                                     LocaleManager.set(this@MainActivity, tag)
+                                    container.settingsRepository.setLanguage(tag)
                                     // Recreate so every screen re-resolves its strings.
                                     recreate()
                                 },
@@ -142,8 +130,6 @@ class MainActivity : ComponentActivity() {
                         ) { entry ->
                             val sha = entry.arguments?.getString("sha").orEmpty()
                             GameRoute(
-                                buttonVibration = buttonVibration,
-                                defaultControlOpacity = defaultControlOpacity,
                                 container = container,
                                 sha256 = sha,
                                 onExit = { navController.popBackStack("library", inclusive = false) },
