@@ -1,0 +1,134 @@
+name: Android Release
+
+on:
+  push:
+    tags: ['android-v*']
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Android release tag (e.g. android-v1.2.0)'
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    env:
+      RELEASE_TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
+
+    steps:
+      - name: Validate release tag
+        run: |
+          if [[ ! "$RELEASE_TAG" =~ ^android-v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "Invalid Android release tag: $RELEASE_TAG" >&2
+            exit 1
+          fi
+
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ env.RELEASE_TAG }}
+
+      - name: Check Android version
+        run: |
+          VERSION=$(grep -E 'versionName\s*=\s*"[^"]+"' android/app/build.gradle.kts | head -n1 | sed -E 's/.*"([^"]+)".*/\1/')
+          EXPECTED="${RELEASE_TAG#android-v}"
+          if [ "$VERSION" != "$EXPECTED" ]; then
+            echo "Tag $RELEASE_TAG does not match android/app/build.gradle.kts versionName $VERSION" >&2
+            exit 1
+          fi
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+
+      - name: Install Android NDK and CMake
+        run: |
+          SDKMANAGER=$(command -v sdkmanager || echo "${ANDROID_HOME}/cmdline-tools/latest/bin/sdkmanager")
+          yes | "$SDKMANAGER" --licenses >/dev/null 2>&1 || true
+          "$SDKMANAGER" "platforms;android-34" "build-tools;34.0.0" "ndk;26.1.10909125" "cmake;3.22.1"
+
+      - name: Test, lint, and build ARM64 Release APK
+        working-directory: android
+        run: |
+          chmod +x gradlew
+          ./gradlew :app:testArm64DebugUnitTest :app:lintArm64Debug :app:assembleArm64Release --no-daemon
+
+      - name: Verify 16 KB ELF alignment and package APK
+        run: |
+          APK="GBA-Studio-${RELEASE_TAG}-arm64.apk"
+          cp android/app/build/outputs/apk/arm64/release/app-arm64-release.apk "$APK"
+          SHA256=$(sha256sum "$APK" | awk '{print $1}')
+          SIZE_MB=$(awk -v b="$(stat -c%s "$APK")" 'BEGIN { printf "%.1f MB", b / 1048576 }')
+          echo "APK_FILE=$APK" >> "$GITHUB_ENV"
+          echo "APK_SHA256=$SHA256" >> "$GITHUB_ENV"
+          echo "APK_SIZE_MB=$SIZE_MB" >> "$GITHUB_ENV"
+
+          TMP_DIR=$(mktemp -d)
+          unzip -q "$APK" "lib/arm64-v8a/*.so" -d "$TMP_DIR"
+          READELF="${ANDROID_HOME}/ndk/26.1.10909125/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-readelf"
+          for so in "$TMP_DIR"/lib/arm64-v8a/*.so; do
+            echo "Checking ELF LOAD alignment: $so"
+            "$READELF" -l "$so" | grep 'LOAD'
+            if "$READELF" -l "$so" | grep 'LOAD' | grep -vq '0x4000'; then
+              echo "Non-16KB LOAD alignment found in $so" >&2
+              exit 1
+            fi
+          done
+          rm -rf "$TMP_DIR"
+
+      - name: Upload workflow artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: gba-studio-android-${{ env.RELEASE_TAG }}
+          path: ${{ env.APK_FILE }}
+          if-no-files-found: error
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          VERSION="${RELEASE_TAG#android-v}"
+          TITLE="Android v${VERSION}"
+          RELEASE_JSON=$(gh api "repos/${GITHUB_REPOSITORY}/releases?per_page=30" --jq "[.[] | select(.tag_name == \"${RELEASE_TAG}\")][0] // empty")
+
+          if [ -n "$RELEASE_JSON" ]; then
+            RELEASE_ID=$(printf '%s' "$RELEASE_JSON" | jq -r '.id')
+            UPDATED_BODY=$(printf '%s' "$RELEASE_JSON" | python3 -c '
+          import json, os, re, sys
+          body = json.load(sys.stdin).get("body") or ""
+          sha = os.environ["APK_SHA256"]
+          size_mb = os.environ["APK_SIZE_MB"]
+          body = re.sub(r"SHA-256：`[0-9a-f]{64}`", f"SHA-256：`{sha}`", body)
+          body = re.sub(r"体积 [0-9]+(?:\.[0-9]+)? MB", f"体积 {size_mb}", body)
+          sys.stdout.write(body)
+          ')
+
+            EXISTING_ASSET_ID=$(printf '%s' "$RELEASE_JSON" | jq -r --arg name "$APK_FILE" '.assets[]? | select(.name == $name) | .id' | head -n1)
+            if [ -n "$EXISTING_ASSET_ID" ]; then
+              gh api -X DELETE "repos/${GITHUB_REPOSITORY}/releases/assets/${EXISTING_ASSET_ID}"
+            fi
+
+            curl --fail-with-body -sS -X POST \
+              -H "Authorization: Bearer ${GH_TOKEN}" \
+              -H "Accept: application/vnd.github+json" \
+              -H "Content-Type: application/vnd.android.package-archive" \
+              --data-binary "@${APK_FILE}" \
+              "https://uploads.github.com/repos/${GITHUB_REPOSITORY}/releases/${RELEASE_ID}/assets?name=${APK_FILE}" >/dev/null
+
+            jq -n \
+              --arg tag "$RELEASE_TAG" \
+              --arg name "$TITLE" \
+              --arg body "$UPDATED_BODY" \
+              '{tag_name: $tag, name: $name, body: $body, draft: false, make_latest: "true"}' \
+              | gh api -X PATCH "repos/${GITHUB_REPOSITORY}/releases/${RELEASE_ID}" --input - >/dev/null
+          else
+            gh release create "${RELEASE_TAG}" "${APK_FILE}" \
+              --verify-tag \
+              --latest \
+              --title "${TITLE}" \
+              --notes "$(printf '## GBA Studio %s\n\n### 安装包信息\n- 构建类型：ARM64 Release（R8 精简优化，体积 %s，使用调试密钥签名）\n- 架构：`arm64-v8a`（Android 10 / API 29 及以上，已验证 16 KB ELF 页对齐）\n- SHA-256：`%s`\n' "$TITLE" "$APK_SIZE_MB" "$APK_SHA256")"
+          fi
